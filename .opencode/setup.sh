@@ -25,7 +25,12 @@ log_warn()  { echo -e "${YELLOW}[WARN]${NC} $*"; }
 log_error() { echo -e "${RED}[ERROR]${NC} $*"; }
 
 PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/.."
-REQUIRED_TOOLS=(git dotnet meson cmake vulkan-sdk android-ndk glslang spirv-tools renderdoc apitrace)
+
+# Herramientas OBLIGATORIAS para Fase 0 y Fase 1 (core C++ + Vulkan)
+REQUIRED_TOOLS=(git gcc meson cmake vulkan-devel glslang spirv-tools)
+
+# Herramientas OPCIONALES (útiles pero no bloquean el inicio)
+OPTIONAL_TOOLS=(dotnet clang ninja renderdoc apitrace valgrind ccache android-ndk)
 
 echo "============================================================"
 echo "  AGTL — Setup de entorno de desarrollo"
@@ -90,57 +95,91 @@ install_linux_deps() {
             sudo apt-get update
             sudo apt-get install -y \
                 git \
-                dotnet-sdk-10.0 \
+                gcc \
                 meson \
                 cmake \
                 vulkan-sdk \
                 libvulkan-dev \
                 glslang-tools \
                 spirv-tools \
+                ninja-build \
+                || log_warn "Algunos paquetes obligatorios no se pudieron instalar vía apt"
+
+            # Opcionales
+            sudo apt-get install -y \
+                clang \
                 renderdoc \
                 apitrace \
-                clang \
-                gcc \
-                ninja-build \
                 valgrind \
                 ccache \
-                || log_warn "Algunos paquetes no se pudieron instalar vía apt"
+                || log_warn "Algunos paquetes opcionales no se pudieron instalar vía apt"
+
+            # dotnet opcional
+            if command -v dotnet &>/dev/null; then
+                log_ok "dotnet ya está instalado"
+            else
+                log_warn "dotnet no está instalado. Solo se necesita si vas a construir herramientas en C#."
+                log_info "Puedes instalarlo después con: sudo apt-get install dotnet-sdk-10.0"
+            fi
             ;;
         dnf)
             sudo dnf install -y \
                 git \
-                dotnet-sdk-10.0 \
+                gcc \
                 meson \
                 cmake \
                 vulkan-devel \
                 glslang \
                 spirv-tools \
+                ninja-build \
+                || log_warn "Algunos paquetes obligatorios no se pudieron instalar vía dnf"
+
+            # Opcionales
+            sudo dnf install -y \
+                clang \
                 renderdoc \
                 apitrace \
-                clang \
-                gcc \
-                ninja-build \
                 valgrind \
                 ccache \
-                || log_warn "Algunos paquetes no se pudieron instalar vía dnf"
+                || log_warn "Algunos paquetes opcionales no se pudieron instalar vía dnf"
+
+            # dotnet opcional
+            if command -v dotnet &>/dev/null; then
+                log_ok "dotnet ya está instalado"
+            else
+                log_warn "dotnet no está instalado. Solo se necesita si vas a construir herramientas en C#."
+                log_info "Puedes instalarlo después con: sudo dnf install dotnet-sdk-10.0"
+            fi
             ;;
         pacman)
-            sudo pacman -Sy --needed \
+            log_info "Detectado Arch Linux / CachyOS. Instalando dependencias con pacman..."
+            sudo pacman -Sy --needed --noconfirm \
                 git \
-                dotnet-sdk \
+                gcc \
                 meson \
                 cmake \
                 vulkan-devel \
                 glslang \
                 spirv-tools \
+                ninja \
+                || log_warn "Algunos paquetes obligatorios no se pudieron instalar vía pacman"
+
+            # Opcionales (no fallan si faltan)
+            sudo pacman -Sy --needed --noconfirm \
+                clang \
                 renderdoc \
                 apitrace \
-                clang \
-                gcc \
-                ninja \
                 valgrind \
                 ccache \
-                || log_warn "Algunos paquetes no se pudieron instalar vía pacman"
+                || log_warn "Algunos paquetes opcionales no se pudieron instalar"
+
+            # dotnet es opcional (solo para herramientas C#)
+            if command -v dotnet &>/dev/null; then
+                log_ok "dotnet ya está instalado"
+            else
+                log_warn "dotnet no está instalado. Solo se necesita si vas a construir herramientas en C#."
+                log_info "Puedes instalarlo después con: sudo pacman -S dotnet-sdk"
+            fi
             ;;
     esac
 
@@ -157,20 +196,30 @@ install_macos_deps() {
 
     brew install \
         git \
-        dotnet \
+        gcc \
         meson \
         cmake \
         vulkan-sdk \
         glslang \
         spirv-tools \
+        ninja \
+        || log_warn "Algunos paquetes obligatorios no se pudieron instalar vía brew"
+
+    # Opcionales
+    brew install \
+        clang \
         renderdoc \
         apitrace \
-        clang \
-        gcc \
-        ninja \
         valgrind \
         ccache \
-        || log_warn "Algunos paquetes no se pudieron instalar vía brew"
+        || log_warn "Algunos paquetes opcionales no se pudieron instalar vía brew"
+
+    # dotnet opcional
+    if command -v dotnet &>/dev/null; then
+        log_ok "dotnet ya está instalado"
+    else
+        log_warn "dotnet no está instalado. Solo se necesita si vas a construir herramientas en C#."
+    fi
 
     log_ok "Dependencias de sistema instaladas"
 }
@@ -179,7 +228,6 @@ install_macos_deps() {
 # 4. Instalar Android NDK (si no está presente)
 # -----------------------------------------------------------------------------
 install_android_ndk() {
-    local ndk_dir="$HOME/Android/Sdk/ndik"
     local ndk_version="r26b"
 
     if [ -d "$HOME/Android/Sdk/ndk" ] || [ -d "$HOME/Library/Android/sdk/ndk" ]; then
@@ -187,12 +235,15 @@ install_android_ndk() {
         return 0
     fi
 
-    log_warn "Android NDK no encontrado. Se requiere para desarrollo nativo Android."
-    log_info "Opciones para instalarlo:"
-    echo "  1. Mediante Android Studio: SDK Manager -> SDK Tools -> NDK (Side by side)"
-    echo "  2. Mediante línea de comandos: sdkmanager --install 'ndk;$ndk_version'"
+    log_warn "Android NDK no encontrado (OPCIONAL)."
+    log_info "Solo se necesita a partir de la Fase 2 (integración con FEXCore/Box64)."
+    log_info "Para las primeras etapas (Fase 0 y 1) NO es necesario."
     echo ""
-    log_info "Si usas Android Studio, abre el SDK Manager e instala el NDK más reciente."
+    log_info "Cuando lo necesites, instálalo mediante:"
+    echo "  1. Android Studio: SDK Manager -> SDK Tools -> NDK (Side by side)"
+    echo "  2. Línea de comandos: sdkmanager --install 'ndk;$ndk_version'"
+    echo ""
+    log_info "Recomendación: si tienes poco espacio en disco, instálalo en tu PC principal, no en la laptop."
 }
 
 # -----------------------------------------------------------------------------
@@ -242,6 +293,8 @@ final_check() {
     echo "  Verificación final de dependencias"
     echo "============================================================"
 
+    echo ""
+    echo "--- HERRAMIENTAS OBLIGATORIAS (Fase 0 y 1) ---"
     local missing=0
     for tool in "${REQUIRED_TOOLS[@]}"; do
         if ! check_tool "$tool"; then
@@ -250,12 +303,39 @@ final_check() {
     done
 
     echo ""
+    echo "--- HERRAMIENTAS OPCIONALES ---"
+    for tool in "${OPTIONAL_TOOLS[@]}"; do
+        check_tool "$tool" >/dev/null 2>&1 || log_warn "$tool no está instalado (opcional)"
+    done
+
+    echo ""
     if [ "$missing" -eq 0 ]; then
-        log_ok "Todas las herramientas requeridas están instaladas"
+        log_ok "Todas las herramientas OBLIGATORIAS están instaladas. ¡Listo para empezar!"
     else
-        log_warn "$missing herramienta(s) faltante(s). Revisa los mensajes anteriores."
+        log_warn "$missing herramienta(s) OBLIGATORIA(s) faltante(s). Instálalas antes de continuar."
     fi
 
+    echo ""
+    echo "============================================================"
+    echo "  Resumen de prioridad"
+    echo "============================================================"
+    echo ""
+    echo "✅ OBLIGATORIAS para empezar (core C++ + Vulkan):"
+    for tool in "${REQUIRED_TOOLS[@]}"; do
+        echo "   - $tool"
+    done
+    echo ""
+    echo "🔶 OPCIONALES (puedes instalarlas después):"
+    for tool in "${OPTIONAL_TOOLS[@]}"; do
+        echo "   - $tool"
+    done
+    echo ""
+    echo "💡 Recomendación para tu laptop con poco espacio:"
+    echo "   - No instales Android Studio todavía (solo se necesita en Fase 2+)"
+    echo "   - No instales dotnet si no vas a tocar herramientas de C#"
+    echo "   - Desarrolla el core en tu PC principal con más espacio"
+    echo ""
+    echo "============================================================"
     echo ""
     log_info "Pasos siguientes:"
     echo "  1. Abre este directorio en OpenCode"
