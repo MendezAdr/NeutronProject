@@ -70,7 +70,7 @@ Crear una herramienta capaz de:
 | **Arquitectura host** | x86-64 (primario), ARM64 (futuro) |
 | **Integración** | Compatible con FEXCore, Box64, Wine/Proton ecosystem |
 | **Licencia** | MIT / Apache 2.0 (compatible con integración comercial) |
-| **Lenguaje principal** | **C#** (.NET 8+ NativeAOT) + C/C++ para hot paths |
+| **Lenguaje principal** | **C#** (.NET 10+ NativeAOT) + C/C++ para hot paths |
 
 ---
 
@@ -88,7 +88,7 @@ Crear una herramienta capaz de:
 | Tools (tracer offline, installer, updater) | C# (opcional) | Usuario / `frontend-specialist` | No están en el path crítico de renderizado |
 
 **Runtime del core**: C++ compilado nativamente (GCC/Clang + Meson/CMake)  
-**Runtime de herramientas**: .NET 8+ (si se decide construir UI en C#)  
+**Runtime de herramientas**: .NET 10+ (si se decide construir UI en C#)  
 **Interop C++ ↔ C#**: Solo si se construyen herramientas en C# que consuman librerías compartidas del core.
 
 ---
@@ -308,7 +308,7 @@ Siguiendo el patrón **DXVK + ANGLE + Wine**:
 | Tarea | Descripción | Entregable | Duración |
 |-------|-------------|------------|----------|
 | **T0.1** | Estructura de proyecto (AGTL.Core, Hooks, Host, Bridge, Tools) | Repo scaffolding | 1 día |
-| **T0.2** | Build system (.NET 8 + meson para nativos) | `dotnet build` + `meson compile` | 2 días |
+| **T0.2** | Build system (.NET 10 + meson para nativos) | `dotnet build` + `meson compile` | 2 días |
 | **T0.3** | CI/CD (GitHub Actions: build + unit tests) | `.github/workflows/ci.yml` | 1 día |
 | **T0.4** | CTS (Khronos Conformance Test Suite) | Test runner + baseline | 2 días |
 | **T0.5** | ABI FEXCore/Box64 v1.0 documentado | `abi-spec.md` | 2 días |
@@ -685,7 +685,7 @@ Este `PLAN.md` está enlazado con `@AGENTS.md` (raíz del proyecto). El archivo 
 
 1. **Revisar y aprobar** este `PLAN.md` (documento maestro)
 2. **Cargar skill**: `skill({ name: "agentic-orchestrator" })`
-3. **Configurar entorno de desarrollo**: .NET 8 SDK, Vulkan SDK, Android NDK, meson, cmake, glslang, SPIRV-Tools
+3. **Configurar entorno de desarrollo**: .NET 10 SDK, Vulkan SDK, Android NDK, meson, cmake, glslang, SPIRV-Tools
 4. **Establecer CI/CD**: GitHub Actions con build + tests + CTS
 5. **Iniciar Fase 0 (Setup)** con dispatch paralelo de especialistas
 6. **Iniciar Fase 1 (MVP)** con dispatch paralelo de especialistas

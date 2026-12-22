@@ -25,7 +25,7 @@ bash .opencode/setup.sh
 ```
 
 Esto instalará:
-- **Herramientas del sistema**: git, dotnet-sdk-8, meson, cmake, vulkan-sdk, android-ndk, glslang, spirv-tools, renderdoc, apitrace, clang, gcc, ninja, valgrind, ccache
+- **Herramientas del sistema**: git, dotnet-sdk-10, meson, cmake, vulkan-sdk, android-ndk, glslang, spirv-tools, renderdoc, apitrace, clang, gcc, ninja, valgrind, ccache
 - **Android NDK**: para compilación cruzada ARM → x86-64
 - **Directorios de trabajo**: `src/`, `native/`, `tests/`, `references/specialist-outputs/`, `graphify-out/`
 

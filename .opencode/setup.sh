@@ -90,7 +90,7 @@ install_linux_deps() {
             sudo apt-get update
             sudo apt-get install -y \
                 git \
-                dotnet-sdk-8.0 \
+                dotnet-sdk-10.0 \
                 meson \
                 cmake \
                 vulkan-sdk \
@@ -109,7 +109,7 @@ install_linux_deps() {
         dnf)
             sudo dnf install -y \
                 git \
-                dotnet-sdk-8.0 \
+                dotnet-sdk-10.0 \
                 meson \
                 cmake \
                 vulkan-devel \
@@ -281,7 +281,7 @@ main() {
             ;;
         *)
             log_warn "Sistema operativo no reconocido para instalación automática"
-            log_info "Instala manualmente: git, dotnet-sdk-8, meson, cmake, vulkan-sdk, android-ndk, glslang, spirv-tools, renderdoc, apitrace"
+            log_info "Instala manualmente: git, dotnet-sdk-10, meson, cmake, vulkan-sdk, android-ndk, glslang, spirv-tools, renderdoc, apitrace"
             ;;
     esac
 
