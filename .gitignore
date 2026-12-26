@@ -1,0 +1,27 @@
+# =============================================================================
+# .gitignore — AGTL (Android Graphics Translation Layer)
+# =============================================================================
+
+# Directorio de compilación (meson/cmake)
+build/
+
+# Archivos objeto y bibliotecas compiladas
+*.o
+*.so
+*.a
+
+# Ejecutables
+*.exe
+
+# Graphify: graph.json se regenera en cada build (cambio esperado, no versionar)
+graphify-out/graph.json
+
+# IDEs
+.vscode/
+.idea/
+
+# Logs
+*.log
+
+# Python cache
+__pycache__/
