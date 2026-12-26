@@ -1,13 +1,14 @@
 # PLAN.md — Android Graphics Translation Layer (AGTL)
 
 **Proyecto**: NeutronProject  
-**Versión**: 1.0 (Plan Maestro Consolidado)  
-**Fecha**: 2026-12-22  
+**Versión**: 2.0 (Plan Maestro Consolidado — Arquitectura Fusión)  
+**Fecha**: 2026-12-26  
 **Estado**: Plan de arquitectura y documentación — sin código escrito  
 **Autor**: Director de Proyecto (Orchestrator)  
 **Ubicación**: `/home/adrian/Projects/NeutronProject/PLAN.md`  
-**Enlazado con**: `@AGENTS.md`  
-**Diseño visual**: Graphify Knowledge Graph
+**Enlazado con**: `@AGENTS.md` y `@TEORIA.md`  
+**Diseño visual**: Graphify Knowledge Graph  
+**Arquitectura base**: Fusión de `PLAN.md` v1.0 + `diseno.md` (4 capas desacopladas)
 
 ---
 
@@ -16,35 +17,38 @@
 1. [Resumen Ejecutivo](#1-resumen-ejecutivo)
 2. [Objetivo y Alcance](#2-objetivo-y-alcance)
 3. [Stack Tecnológico y Decisiones de Diseño](#3-stack-tecnologico-y-decisiones-de-diseno)
-4. [Arquitectura del Sistema](#4-arquitectura-del-sistema)
+4. [Arquitectura del Sistema (4 Capas Fusión)](#4-arquitectura-del-sistema-4-capas-fusion)
 5. [Especificación de Requisitos](#5-especificacion-de-requisitos)
-6. [Plan de Implementación por Fases](#6-plan-de-implementacion-por-fases)
-7. [Skills Recomendadas y su Uso](#7-skills-recomendadas-y-su-uso)
-8. [Asignaciones de Agentes (agentic-orchestrator)](#8-asignaciones-de-agentes-agentic-orchestrator)
-9. [Diseño Visual Graphify](#9-diseno-visual-graphify)
-10. [Referencias para Agentes (Context Management)](#10-referencias-para-agentes-context-management)
-11. [Enlaces y Referencias Cruzadas](#11-enlaces-y-referencias-cruzadas)
-12. [Criterios de Aceptación y Salida](#12-criterios-de-aceptacion-y-salida)
-13. [Riesgos y Mitigación](#13-riesgos-y-mitigacion)
-14. [Próximos Pasos](#14-proximos-pasos)
+6. [Plan de Implementación por Fases (Pasos Pequeños)](#6-plan-de-implementacion-por-fases-pasos-pequenos)
+7. [Métodos de Prueba e Integración por Paso](#7-metodos-de-prueba-e-integracion-por-paso)
+8. [Skills Recomendadas y su Uso](#8-skills-recomendadas-y-su-uso)
+9. [Asignaciones de Agentes (agentic-orchestrator)](#9-asignaciones-de-agentes-agentic-orchestrator)
+10. [Diseño Visual Graphify](#10-diseno-visual-graphify)
+11. [Referencias para Agentes (Context Management)](#11-referencias-para-agentes-context-management)
+12. [Enlaces y Referencias Cruzadas](#12-enlaces-y-referencias-cruzadas)
+13. [Criterios de Aceptación y Salida](#13-criterios-de-aceptacion-y-salida)
+14. [Riesgos y Mitigación](#14-riesgos-y-mitigacion)
+15. [Próximos Pasos](#15-proximos-pasos)
 
 ---
 
 ## 1. Resumen Ejecutivo
 
-**AGTL (Android Graphics Translation Layer)** es una capa de traducción nativa que convierte llamadas gráficas de Android (OpenGL ES / Vulkan Android) a APIs gráficas nativas de PC (Vulkan / OpenGL / DirectX), permitiendo ejecutar aplicaciones y videojuegos nativos de Android en PC x86-64 **sin emulación**, siguiendo el modelo de traducción de **Wine/Proton** para Windows.
+**AGTL (Android Graphics Translation Layer)** es una capa de traducción nativa en espacio de usuario que convierte llamadas gráficas de Android (OpenGL ES / Vulkan) a APIs gráficas nativas de PC (Vulkan), permitiendo ejecutar aplicaciones y videojuegos nativos de Android en PC x86-64 **sin emulación de GPU**, siguiendo el modelo de traducción de **Wine/Proton/DXVK**.
 
 ### 1.1 Qué NO es AGTL
 
 - **No es un emulador de GPU**: No usa software rasterizer (SwiftShader) como path principal
 - **No es un emulador de sistema**: No emula Android completo, solo traduce llamadas gráficas
-- **No requiere modificar las apps Android**: Trabaja a nivel de API/intercepción
+- **No requiere modificar las apps Android**: Trabaja a nivel de API/intercepción (VK_ICD_FILENAMES)
 
 ### 1.2 Qué SÍ es AGTL
 
-- Un **traductor de llamadas gráficas** (estilo DXVK/VKD3D/ANGLE) de Android → PC
-- Una **capa de intercepción** que captura `egl*`, `gl*`, `vk*` entry points
-- Una **capa de traducción** que convierte ESSL→SPIR-V, AHardwareBuffer→dmabuf, etc.
+- Un **traductor de llamadas gráficas** de Android → PC (estilo DXVK/VKD3D/ANGLE)
+- Una **capa de intercepción ICD** que captura llamadas Vulkan vía `VK_ICD_FILENAMES`
+- Una **capa de serialización IPC** con ring buffer en `mmap` (ruta rápida)
+- Una **capa de memoria zero-copy** con `dma-buf` + `VK_KHR_external_memory_fd`
+- Un **daemon renderer host** que ejecuta llamadas reales contra el driver Vulkan del PC
 - Una **interfaz ABI estable** para integración futura con FEXCore/Box64 (ARM→x86-64)
 
 ---
@@ -54,10 +58,11 @@
 ### 2.1 Objetivo Principal
 
 Crear una herramienta capaz de:
-- Interceptar llamadas gráficas generadas desde un entorno controlado de Android (API 24-34+)
-- Traducir **directamente** (no emular) llamadas OpenGL ES 2.0/3.0/3.1/3.2 y Vulkan 1.0/1.1/1.2/1.3 a Vulkan 1.3+ y OpenGL 4.6+ en PC
-- Eliminar la sobrecarga de emulación de GPU
-- Ser integrable con capas de traducción ARM→x86-64 (FEXCore, Box64)
+
+- Interceptar llamadas gráficas Vulkan generadas desde un entorno controlado de Android (API 24-34+)
+- Traducir **directamente** (no emular) llamadas Vulkan 1.0-1.3 (perfil Android) a Vulkan 1.3+ en PC x86-64
+- Eliminar la sobrecarga de emulación de GPU mediante zero-copy y ring buffer en memoria compartida
+- Ser integrable con capas de traducción ARM→x86-64 (FEXCore, Box64) en fases posteriores
 - Ejecutar juegos pesados (CoD Mobile, Genshin Impact, Arknights Endfield, etc.) a rendimiento nativo de PC
 
 ### 2.2 Alcance No Funcional
@@ -65,12 +70,12 @@ Crear una herramienta capaz de:
 | Requisito | Especificación |
 |-----------|----------------|
 | **Rendimiento** | < 5% overhead vs nativo en PC para llamadas gráficas |
-| **Compatibilidad** | OpenGL ES 2.0-3.2, Vulkan 1.0-1.3 (perfil Android) |
-| **Plataforma objetivo** | Linux (primario), Windows (secundario), macOS (terciario) |
-| **Arquitectura host** | x86-64 (primario), ARM64 (futuro) |
-| **Integración** | Compatible con FEXCore, Box64, Wine/Proton ecosystem |
+| **Compatibilidad** | Vulkan 1.0-1.3 (perfil Android); OpenGL ES 2.0-3.2 (como capa superior futura) |
+| **Plataforma objetivo** | Linux (primario, Wayland/X11) |
+| **Arquitectura host** | x86-64 (primario, i5-6500 + Intel HD 530 / Mesa anv) |
+| **Integración** | Compatible con FEXCore, Box64, Waydroid, Wine/Proton ecosystem |
 | **Licencia** | MIT / Apache 2.0 (compatible con integración comercial) |
-| **Lenguaje principal** | **C#** (.NET 10+ NativeAOT) + C/C++ para hot paths |
+| **Lenguaje principal** | **C++** (core de traducción) + **C#** (.NET 10+, opcional, solo para herramientas de usuario) |
 
 ---
 
@@ -80,10 +85,12 @@ Crear una herramienta capaz de:
 
 | Componente | Lenguaje | Quién lo escribe | Razón |
 |------------|----------|------------------|-------|
-| Hook Layer (`libagtl_*.so`) | C++ | `lowlevel-specialist` | Intercepción nativa, `dlsym`, `LD_PRELOAD`, dispatch tables |
-| Translation Core (GL ES → Vulkan, memoria, sync) | C++ | `backend-specialist` + `lowlevel-specialist` | Rendimiento, zero-copy, acceso directo a Vulkan |
+| ICD Proxy (`libagtl_vulkan_proxy.so`) | C++ | `lowlevel-specialist` | Intercepción nativa vía `VK_ICD_FILENAMES` |
+| Ring Buffer + Serialización IPC | C++ | `backend-specialist` + `lowlevel-specialist` | `memfd_create`, `mmap`, futex, eventfd, zero overhead |
+| Zero-Copy Memory (`dma-buf`) | C++ | `backend-specialist` | `VK_KHR_external_memory_fd`, `SCM_RIGHTS` |
+| Daemon Renderer Host | C++ | `backend-specialist` | Ejecuta llamadas Vulkan reales contra driver host |
 | Shader Pipeline (`glslang`, `SPIRV-Tools`) | C++ | `ai-specialist` + `backend-specialist` | Librerías nativas C++ |
-| CPU Bridge / Thunks (FEXCore/Box64 ABI) | C++ | `lowlevel-specialist` | Convenciones de llamada ARM↔x86-64, memoria compartida |
+| CPU Bridge / Thunks (FEXCore/Box64 ABI) | C++ | `lowlevel-specialist` | Convenciones de llamada ARM↔x86-64 |
 | Config UI, Profiler UI, Compat DB UI | C# (opcional) | Usuario / `frontend-specialist` | Productividad en herramientas no críticas |
 | Tools (tracer offline, installer, updater) | C# (opcional) | Usuario / `frontend-specialist` | No están en el path crítico de renderizado |
 
@@ -91,9 +98,7 @@ Crear una herramienta capaz de:
 **Runtime de herramientas**: .NET 10+ (si se decide construir UI en C#)  
 **Interop C++ ↔ C#**: Solo si se construyen herramientas en C# que consuman librerías compartidas del core.
 
----
-
-### 3.4. Perfil del desarrollador principal y estrategia de acompañamiento
+### 3.2 Perfil del desarrollador principal y estrategia de acompañamiento
 
 **Perfil actual**: Desarrollo web y backend con C# / Entity Framework. Conocimiento muy básico de C++ (sabe qué es un puntero, pero no cómo usarlo en la práctica). Sin experiencia en bajo nivel, gráficos, ni interop nativo.
 
@@ -102,134 +107,137 @@ Crear una herramienta capaz de:
 | Principio | Aplicación práctica |
 |-----------|---------------------|
 | **Tú defines el qué, los especialistas escriben el cómo** | Tú escribes requisitos, diseños, casos de prueba y criterios de aceptación. Los especialistas escriben el C++ del core. |
-| **No se espera que escribas C++ del core** | No se te asignarán tareas de `libagtl_gles.so`, thunks, o traducción de shaders en C++. Tu contribución directa sería en C# para herramientas (opcional) o en revisión y prueba. |
+| **No se espera que escribas C++ del core** | No se te asignarán tareas de `libagtl_vulkan_proxy.so`, ring buffer, thunks, o traducción de shaders en C++. Tu contribución directa sería en C# para herramientas (opcional) o en revisión y prueba. |
 | **Aprender progresivamente, no de golpe** | Si quieres entender el C++ del core, se irán entregando documentos explicativos paso a paso (diseñados para alguien que viene de C#/web). No hay presión de dominarlo antes de empezar. |
-| **Revisión y aprobación por fases** | Ningún código C++ del core se integra sin que tú lo revises (con apoyo de los especialistas que lo expliquen en lenguaje llano). |
-
----
-
-### 3.5. Recomendación sobre Rust
-
-Se evaluó Rust como alternativa por su seguridad de memoria, pero se descarta para este proyecto por las siguientes razones:
-
-1. **Ecosistema**: No existe un DXVK, ANGLE o VKD3D escrito en Rust. Todas las capas de traducción gráfica maduras están en C/C++. Usar Rust significaría construir todo desde cero sobre bindings C, perdiendo la oportunidad de aprender de código probado.
-2. **Curva de aprendizaje**: Nunca has leído Rust. Aprender Rust *mientras* construyes un traductor de gráficos que debe correr juegos pesados a 60 FPS pondría el proyecto en riesgo.
-3. **FFI obligatorio de todos modos**: Vulkan, OpenGL y `glslang` son C/C++. Desde Rust necesitarías `unsafe` y punteros crudos para casi todo el core, perdiendo gran parte de la ventaja de seguridad.
-
-**Conclusión**: C++ es la herramienta correcta para este dominio. Se usará con herramientas de análisis estático (AddressSanitizer, Valgrind, Validation Layers de Vulkan) para compensar la falta de seguridad nativa del lenguaje.
-
-### 3.2 APIs Gráficas
-
-| API | Rol | Versión |
-|-----|-----|---------|
-| Vulkan 1.3+ | **Primaria** | Host graphics API principal |
-| OpenGL 4.6+ | Fallback | Cuando Vulkan no disponible o debug |
-| DirectX 12 | Secundario (Win only) | Opcional, futuro |
-| OpenGL ES 2.0-3.2 | Entrada | Android API a traducir |
-| Vulkan 1.0-1.3 | Entrada | Android API a traducir |
+| **Revisión y aprobación por pasos** | Ningún código C++ del core se integra sin que tú lo revises (con apoyo de los especialistas que lo expliquen en lenguaje llano). |
 
 ### 3.3 ADRs (Architecture Decision Records)
 
 | ADR | Decisión | Razón |
 |-----|----------|-------|
-| **ADR-001** | Vulkan como API primaria de host | Control explícito, estándar de facto (DXVK, VKD3D, ANGLE) |
-| **ADR-002** | C# como lenguaje principal con hot paths en C/C++ | Preferencia usuario + rendimiento crítico |
-| **ADR-003** | No emulación GPU (prohibido SwiftShader en prod) | Objetivo es rendimiento nativo, no compatibilidad a costa de perf |
-| **ADR-004** | ABI estable v1.0 para FEXCore/Box64 desde Fase 1 | Evita refactors costosos, contrato estable para integración futura |
+| **ADR-001** | Vulkan como API primaria de host | Control explícito, estándar de facto (DXVK, VKD3D, ANGLE, virglrenderer/Venus) |
+| **ADR-002** | Arquitectura cliente-servidor (ICD proxy + daemon host) | Permite separación cliente/host, esencial para integración futura con Waydroid |
+| **ADR-003** | Ring buffer en `mmap` + `futex`/`eventfd` para IPC | Ruta rápida, evita sockets para flujos de comandos, menor latencia |
+| **ADR-004** | Zero-copy con `dma-buf` + `VK_KHR_external_memory_fd` | Evita copias de texturas/buffers entre procesos; crítico en i5-6500 con gráficos integrados |
+| **ADR-005** | C++ para el core; C# opcional solo para herramientas | Rendimiento y control de memoria en el path crítico; productividad en UI |
+| **ADR-006** | No emulación GPU (prohibido SwiftShader en prod) | Objetivo es rendimiento nativo, no compatibilidad a costa de perf |
+| **ADR-007** | ABI estable v1.0 para FEXCore/Box64 desde Fase 1 | Evita refactors costosos, contrato estable para integración futura |
+
+### 3.4 APIs Gráficas
+
+| API | Rol | Versión |
+|-----|-----|---------|
+| Vulkan 1.3+ | **Primaria** | Host graphics API principal |
+| Vulkan 1.0-1.3 | Entrada | Android API a traducir |
+| OpenGL ES 2.0-3.2 | Entrada (futuro) | Como capa superior sobre Vulkan |
+| OpenGL 4.6+ | Fallback | Cuando Vulkan no disponible o debug |
+| DirectX 12 | Secundario (Win only) | Opcional, futuro |
 
 ---
 
-## 4. Arquitectura del Sistema
+## 4. Arquitectura del Sistema (4 Capas Fusión)
 
-AGTL sigue el modelo **Wine/Proton + DXVK** adaptado a la dirección Android→PC. Se divide en **5 capas principales** con interfaces bien definidas.
+La arquitectura fusionada combina el plan original con la propuesta de `diseno.md`: una separación cliente-servidor con IPC de alta velocidad y zero-copy.
 
 ```
 ┌─────────────────────────────────────────────────────────────────────────────┐
-│                           APLICACIÓN ANDROID (APK)                          │
+│ CAPA 0: APLICACIÓN ANDROID (Cliente)                                        │
 │  (OpenGL ES 2.0-3.2, Vulkan 1.0-1.3, EGL, JNI, AHardwareBuffer)           │
 └─────────────────────────────────────────────────────────────────────────────┘
-                                      │
-                                      ▼
+                              │
+                              ▼  (VK_ICD_FILENAMES)
 ┌─────────────────────────────────────────────────────────────────────────────┐
-│                    CAPA 1: INTERCEPTACIÓN (Hook Layer)                       │
-│  GL Dispatch Table | Vulkan Loader | EGL/WGL/GLX Surface Mgmt              │
+│ CAPA 1: FRONTEND / INTERCEPTACIÓN (Guest ICD)                               │
+│  libagtl_vulkan_proxy.so                                                    │
+│  - Intercepta vkCreateInstance, vkCreateDevice, vkQueueSubmit, vkCmd*      │
+│  - Serializa comandos al ring buffer                                        │
+│  - Carga vía VK_ICD_FILENAMES (no LD_PRELOAD)                               │
 └─────────────────────────────────────────────────────────────────────────────┘
-                                      │
-                                      ▼
+                              │
+                              ▼  (memfd_create + mmap + futex/eventfd)
 ┌─────────────────────────────────────────────────────────────────────────────┐
-│               CAPA 2: TRADUCCIÓN DE API (Translation Layer)                 │
-│  GL ES → Vulkan | GL ES → GL Desktop | Vulkan → Vulkan | Shader Compiler    │
-│  Memory & Resource Translation (EGLImage, AHardwareBuffer, VkImage)        │
+│ CAPA 2: SERIALIZACIÓN Y TRANSPORTE IPC (Ruta Rápida)                        │
+│  Ring buffer en memoria compartida                                          │
+│  - Formato binario plano: Opcode | Tamaño | Payload                         │
+│  - Flattening de cadenas pNext de Vulkan                                    │
+│  - Sincronización atómica sin bloqueos                                      │
 └─────────────────────────────────────────────────────────────────────────────┘
-                                      │
-                                      ▼
+                              │
+                              ▼  (dma-buf + SCM_RIGHTS vía socket UNIX)
 ┌─────────────────────────────────────────────────────────────────────────────┐
-│               CAPA 3: HOST GRAPHICS API (Native PC)                          │
-│  Vulkan 1.3+ (Primary) | OpenGL 4.6+ (Fallback) | DirectX 12 (Win only)   │
+│ CAPA 3: GESTIÓN DE MEMORIA COMPARTIDA (Zero-Copy)                           │
+│  - VK_KHR_external_memory_fd                                                │
+│  - dma-buf exportado desde host, importado en cliente                       │
+│  - VK_KHR_timeline_semaphore para sync cliente↔servidor                     │
 └─────────────────────────────────────────────────────────────────────────────┘
-                                      │
-                                      ▼
+                              │
+                              ▼
 ┌─────────────────────────────────────────────────────────────────────────────┐
-│               CAPA 4: INTEGRACIÓN CPU (CPU Translation Interface)            │
-│  FEXCore ABI Interface | Box64 ABI Interface | Thunk Layer (ARM→x86)       │
-└─────────────────────────────────────────────────────────────────────────────┘
-                                      │
-                                      ▼
-┌─────────────────────────────────────────────────────────────────────────────┐
-│               CAPA 5: HERRAMIENTAS (Tools & Utilities)                      │
-│  API Tracer | Profiler | Compatibility DB | Config UI                      │
+│ CAPA 4: BACKEND / RENDERER HOST (Daemon nativo x86-64)                      │
+│  - Consume el ring buffer                                                   │
+│  - Traduce perfiles/extensiones móviles si es necesario                     │
+│  - Ejecuta llamadas reales contra el driver Vulkan del host (Mesa anv)     │
+│  - Presenta directo en Wayland/X11                                          │
 └─────────────────────────────────────────────────────────────────────────────┘
 ```
 
-### 4.1 Componentes Principales
+### 4.1 Componentes Principales por Capa
 
-#### 4.1.1 Hook Layer (Intercepción)
-- `libagtl_egl.so` — Hook de `libEGL.so` Android (`dlsym` RTLD_NEXT, `LD_PRELOAD`)
-- `libagtl_gles.so` — Hook de `libGLESv2.so` / `libGLESv3.so` (dispatch table override)
-- `libagtl_vulkan.so` — Hook de `libvulkan.so` (`vkGetInstanceProcAddr` interception)
-- `SurfaceBridge` — `ANativeWindow` → host surface (X11/Wayland/Win32)
+#### Capa 1: Frontend / Interceptación (Guest ICD)
+- `libagtl_vulkan_proxy.so` — Biblioteca compartida cargada vía `VK_ICD_FILENAMES`
+- Intercepta `vkCreateInstance`, `vkCreateDevice`, `vkQueueSubmit`, `vkCmdDraw*`, `vkCmdDispatch`, etc.
+- Traduce handles de cliente a identificadores del ring buffer
 
-#### 4.1.2 Translation Layer
-- **GL ES → Vulkan** (ANGLE-style backend): Context state, buffer/texture/shader management
-- **GL ES → OpenGL Desktop** (Zink-style): Fallback para legacy
-- **Vulkan → Vulkan** (Passthrough + Fixup): Extensiones Android-specific mapeadas a host
-- **Memory Translation**: `EGLImage`, `AHardwareBuffer`, `VkBuffer`, `VkImage` ↔ host equivalents
-- **Sync Translation**: `EGLSync`, `VkFence`, `VkSemaphore` → host equivalents
+#### Capa 2: Serialización y Transporte IPC
+- `memfd_create` + `mmap` para ring buffer compartido
+- `futex` / `eventfd` para sincronización entre productor (cliente) y consumidor (servidor)
+- Serializador binario plano generado desde `vk.xml`
+- Flattening de estructuras `pNext` de Vulkan
 
-#### 4.1.3 Shader Pipeline
-`ESSL/GLSL → glslang → SPIR-V → SPIRV-Tools → Host Pipeline Cache (persistente)`
+#### Capa 3: Gestión de Memoria Compartida (Zero-Copy)
+- `VK_KHR_external_memory_fd` para exportar/importar memoria
+- `dma-buf` vía `SCM_RIGHTS` sobre socket UNIX para compartir file descriptors
+- `VK_KHR_timeline_semaphore` para sincronización sin bloqueos cliente-servidor
 
-#### 4.1.4 CPU Bridge (FEXCore/Box64)
-- Thunk table: array de function pointers ARM→x86 para syscalls gráficos
-- Memory mapping: shared memory region guest↔host
-- Signal handling: ARM exception → host signal → thunk → guest handler
+#### Capa 4: Backend / Renderer Host
+- Proceso nativo x86-64 (daemon)
+- Consume el ring buffer y traduce a llamadas Vulkan del host
+- Driver Vulkan host: Mesa `anv` (Intel HD 530 en i5-6500)
+- Presentación directa en Wayland/X11
 
-#### 4.1.5 Estructura de Directorios
+### 4.2 Estructura de Directorios
 
 ```
 AGTL/
-├── src/
-│   ├── AGTL.Core/           # Interfaces, Memory, Shader, Sync (C#)
-│   ├── AGTL.Hooks/          # EGL, GLES, Vulkan (C# + P/Invoke)
-│   ├── AGTL.Host.Vulkan/    # Vulkan backend (C# + Vulkan.NET)
-│   ├── AGTL.Host.OpenGL/    # OpenGL backend (C# + Silk.NET)
-│   ├── AGTL.CpuBridge/      # FEXCore/Box64 ABI (C#)
-│   └── AGTL.Tools/          # Tracer, Profiler, Compat DB (C#)
-├── native/
-│   ├── agtl_hooks/          # Native hook DLLs (C/C++)
-│   ├── agtl_memory/         # Memory translation (C/C++)
-│   └── agtl_shader/         # Shader compiler (C/C++ + glslang)
-├── tests/
-│   ├── Unit/                # xUnit tests
-│   ├── Integration/         # FEXCore/Box64 integration
-│   └── CTS/                 # Khronos Conformance Test Suite
-└── references/              # Documentos de planificación
-    ├── PLAN.md (este documento)
-    ├── requirements-spec.md
-    ├── architecture.md
-    ├── implementation-plan.md
-    ├── agent-assignments.md
-    └── specialist-outputs/   # Outputs por especialista (se crea al despachar)
+├── client/                          # Código del cliente (se carga en app Android)
+│   ├── icd_proxy/                   # libagtl_vulkan_proxy.so (C++)
+│   ├── ring_buffer/                 # Ring buffer en mmap (C++)
+│   └── serializer/                  # Serializador binario desde vk.xml (C++)
+├── host/                            # Código del daemon host (PC)
+│   ├── renderer/                    # Daemon renderer Vulkan (C++)
+│   ├── memory/                      # dma-buf + external memory fd (C++)
+│   └── sync/                        # Timeline semaphores (C++)
+├── shared/                          # Código compartido cliente-host
+│   ├── protocol/                    # Definición del protocolo binario
+│   └── types/                       # Tipos comunes (handles, opcodes)
+├── tools/                           # Herramientas de usuario (C# opcional)
+│   ├── config-ui/                   # Configuración de AGTL
+│   ├── profiler/                    # Métricas de rendimiento
+│   └── tracer/                      # API tracer (tipo apitrace)
+├── tests/                           # Pruebas
+│   ├── unit/                        # Tests unitarios C++
+│   ├── integration/                 # Tests cliente-host
+│   ├── cts/                         # Khronos Conformance Test Suite
+│   └── vkcube/                      # App de prueba vkcube
+├── references/                      # Documentos de planificación
+│   ├── PLAN.md (este documento)
+│   ├── TEORIA.md
+│   ├── requirements-spec.md
+│   ├── architecture.md
+│   ├── implementation-plan.md
+│   ├── agent-assignments.md
+│   └── specialist-outputs/          # Outputs por especialista
+└── build/                           # Artefactos de compilación (meson/cmake)
 ```
 
 ---
@@ -240,152 +248,202 @@ AGTL/
 
 | ID | Requisito | Prioridad | Descripción |
 |----|-----------|-----------|-------------|
-| **FR-001** | Intercepción OpenGL ES | Crítica | Hook `eglMakeCurrent`, `gl*`, `gl*ES*` entry points |
-| **FR-002** | Intercepción Vulkan Android | Crítica | Hook `vkCreateInstance`, `vkCreateDevice`, command buffers, queues |
-| **FR-003** | Traducción OpenGL ES → Vulkan | Crítica | Backend Vulkan (ANGLE-style) para ES 2.0-3.2 |
-| **FR-004** | Traducción OpenGL ES → OpenGL Desktop | Alta | Backend OpenGL 4.6+ fallback |
-| **FR-005** | Traducción Vulkan Android → Vulkan PC | Crítica | Passthrough + fixups extensiones Android-specific |
-| **FR-006** | Gestión memoria/buffers | Crítica | `EGLImage`, `AHardwareBuffer`, `VkBuffer`, `VkImage` |
-| **FR-007** | Sincronización | Crítica | `EGLSync`, `VkFence`, `VkSemaphore` → host equivalents |
-| **FR-008** | Shader compilation | Crítica | ESSL/GLSL → SPIR-V → host shader cache |
-| **FR-010** | Surface/Window management | Crítica | `ANativeWindow` → `VkSurfaceKHR` / `WGL` / `GLX` / `EGL` |
-| **FR-011** | Input translation | Alta | Touch → Mouse/Keyboard/Gamepad mapping configurable |
-| **FR-012** | Asset/APK loading | Media | Intercepción `AssetManager`, `JNI` resource access |
-| **FR-013** | Audio subsystem | Media | OpenSL ES / AAudio → PulseAudio/PipeWire/WASAPI |
-| **FR-020** | ABI Interface definition | Crítica | Contrato estable para FEXCore/Box64 |
-| **FR-021** | Thunk layer | Crítica | ARM64/ARM32 syscall → host syscall translation |
-| **FR-030** | API tracing/logging | Alta | Capa debug tipo `apitrace` / `RenderDoc` |
-| **FR-032** | Performance profiler | Alta | Métricas CPU/GPU, frame time, draw calls |
+| **FR-001** | ICD Proxy Vulkan | Crítica | `libagtl_vulkan_proxy.so` cargado vía `VK_ICD_FILENAMES` |
+| **FR-002** | Interceptación vkCreateInstance | Crítica | Captura creación de instancia Vulkan del cliente |
+| **FR-003** | Interceptación vkCreateDevice | Crítica | Captura creación de dispositivo lógico |
+| **FR-004** | Interceptación vkQueueSubmit | Crítica | Captura envío de comandos a cola |
+| **FR-005** | Ring buffer IPC | Crítica | `memfd_create` + `mmap` para comandos cliente→host |
+| **FR-006** | Serializador binario | Crítica | Formato `Opcode | Tamaño | Payload` desde `vk.xml` |
+| **FR-007** | Sincronización IPC | Crítica | `futex` / `eventfd` para productor-consumidor |
+| **FR-008** | Zero-copy memoria | Crítica | `dma-buf` + `VK_KHR_external_memory_fd` |
+| **FR-009** | Timeline semaphores | Crítica | `VK_KHR_timeline_semaphore` cliente↔servidor |
+| **FR-010** | Daemon renderer host | Crítica | Proceso x86-64 que ejecuta Vulkan real contra driver host |
+| **FR-011** | Presentación Wayland/X11 | Alta | Swapchain presentada en el host |
+| **FR-012** | Generación código desde vk.xml | Media | Serializador autogenerado |
+| **FR-013** | vkcube como app de prueba | Alta | Validación funcional mínima |
+| **FR-020** | ABI estable FEXCore/Box64 | Crítica | Contrato v1.0 para integración futura ARM→x86-64 |
+| **FR-030** | API Tracer | Alta | Registra llamadas GLES/Vulkan con parámetros |
+| **FR-032** | Performance Profiler | Alta | Métricas CPU/GPU, frame time, draw calls |
 
 ### 5.2 Requisitos No Funcionales
 
 | Métrica | Objetivo | Método de medición |
 |---------|----------|-------------------|
 | Overhead draw call | < 200ns/call | Microbenchmarks vs nativo |
+| Latencia IPC (ring buffer) | < 50µs por comando | Medición cliente→host |
 | Frame time variance | < 2ms p99 | Juegos reales 60/120 FPS |
 | VRAM usage | ≤ 1.2x nativo | `vkGetPhysicalDeviceMemoryProperties` |
 | Shader compile latency | < 10ms/pipeline | Pipeline cache hit rate > 90% |
-| Cold start | < 3s to first frame | App launch to first `vkQueuePresent` |
+| Cold start | < 3s to first frame | App launch to first frame presentado |
 
 | Categoría | Cobertura objetivo |
 |-----------|-------------------|
-| OpenGL ES 2.0 | 100% (spec conformance) |
-| OpenGL ES 3.0 | 100% |
-| OpenGL ES 3.1 | 100% (compute shaders, indirect draw) |
-| OpenGL ES 3.2 | 95% (AEP features) |
-| Vulkan 1.0 | 100% core + Android extensions |
-| Vulkan 1.1 | 100% + `VK_ANDROID_external_memory_android_hardware_buffer` |
-| Vulkan 1.2 | 95% (timeline semaphores, 8-bit storage) |
-| Vulkan 1.3 | 90% (dynamic rendering, synchronization2) |
-
-### 5.3 Glosario
-
-| Término | Definición |
-|---------|------------|
-| **AGTL** | Android Graphics Translation Layer (este proyecto) |
-| **Translation Layer** | Capa que convierte llamadas API A → API B sin emular HW |
-| **Passthrough** | Reenvío directo de llamadas compatibles (Vulkan→Vulkan) |
-| **Fixup** | Corrección de diferencias semánticas entre Android y PC |
-| **Thunk** | Pequeño stub de código para transición ABI/calling convention |
-| **Pipeline Cache** | Caché de `VkPipeline` serializados para evitar recompilation |
-| **AHardwareBuffer** | Buffer nativo Android compartible entre procesos (equivalente `dmabuf`) |
-| **CTS** | Conformance Test Suite (Khronos/Vulkan/OpenGL ES) |
+| Vulkan 1.0 core | 100% |
+| Vulkan 1.1 core | 100% + Android extensions |
+| Vulkan 1.2 core | 95% (timeline semaphores, 8-bit storage) |
+| Vulkan 1.3 core | 90% (dynamic rendering, synchronization2) |
+| OpenGL ES 2.0 | 100% (como capa superior futura) |
+| OpenGL ES 3.0 | 100% (como capa superior futura) |
 
 ---
 
-## 6. Plan de Implementación por Fases
+## 6. Plan de Implementación por Fases (Pasos Pequeños)
 
-### 6.1 Estrategia General
+Cada paso está diseñado para completarse en **medio día a un día máximo**, para que nunca quede duda de "por dónde íbamos" si se pausan varios días.
 
-Siguiendo el patrón **DXVK + ANGLE + Wine**:
-1. **Fase 0**: Setup y preparación (Semana 1-2)
-2. **Fase 1**: MVP — GL ES 2.0/3.0 → Vulkan básico (Semana 3-8)
-3. **Fase 2**: Compatibilidad media — GL ES 3.1/3.2, Vulkan 1.0/1.1, 5 juegos (Semana 9-16)
-4. **Fase 3**: Production Ready — Vulkan 1.2/1.3, 50+ juegos, installer (Semana 17-24)
+### Fase 0 — Preparación y Entorno (5 días)
 
-### 6.2 Fase 0 — Preparación y Setup (Semana 1-2)
+| Paso | ID | Descripción | Entregable | Duración | Método de prueba |
+|------|----|-------------|------------|----------|------------------|
+| 0.1 | T0.1 | Estructura de directorios del proyecto (client/, host/, shared/, tools/, tests/, references/) | Árbol de directorios creado | 0.5 día | `ls` verifica existencia de todos los directorios |
+| 0.2 | T0.2 | Configurar build system: meson.build para C++ (client + host + shared) | `meson setup build` funciona | 1 día | `meson compile` compila sin errores (incluso código vacío) |
+| 0.3 | T0.3 | Configurar headers de Vulkan SDK y glslang en el proyecto | Headers encontrados por meson | 0.5 día | `#include <vulkan/vulkan.h>` compila en un archivo de prueba |
+| 0.4 | T0.4 | Script de setup para nuevas máquinas (opencode/setup.sh) actualizado | Script ejecuta sin errores en Arch | 0.5 día | Ejecutar `bash .opencode/setup.sh` en entorno limpio |
+| 0.5 | T0.5 | Crear archivo de requisitos mínimos para vkcube | Documento con comandos de compilación | 0.5 día | vkcube compila y ejecuta en el host |
+| 0.6 | T0.6 | Configurar .gitignore para build/ y artefactos | Archivos de build ignorados | 0.5 día | `git status` no muestra archivos de build |
+| 0.7 | T0.7 | Definir versión del protocolo binario (v1.0) | `protocol/v1.0.md` documentado | 0.5 día | Documento leído y aprobado por el orchestrator |
 
-| Tarea | Descripción | Entregable | Duración |
-|-------|-------------|------------|----------|
-| **T0.1** | Estructura de proyecto (AGTL.Core, Hooks, Host, Bridge, Tools) | Repo scaffolding | 1 día |
-| **T0.2** | Build system (.NET 10 + meson para nativos) | `dotnet build` + `meson compile` | 2 días |
-| **T0.3** | CI/CD (GitHub Actions: build + unit tests) | `.github/workflows/ci.yml` | 1 día |
-| **T0.4** | CTS (Khronos Conformance Test Suite) | Test runner + baseline | 2 días |
-| **T0.5** | ABI FEXCore/Box64 v1.0 documentado | `abi-spec.md` | 2 días |
-| **T0.6** | Setup dev local (Vulkan SDK, Android NDK, glslang) | Dev environment guide | 1 día |
-
-**Gate Fase 0**: `dotnet build` exitoso + CTS runner funcional + ABI documentado
-
-### 6.3 Fase 1 — MVP: GL ES 2.0/3.0 → Vulkan (Semana 3-8)
-
-**Objetivo**: Triangle + textured quad + swapchain funcional
-
-| Subfase | Tareas | Duración | Gate |
-|---------|--------|----------|------|
-| 1.1 Hook Layer | T1.1-T1.4 (EGL, GLES, Vulkan hooks + Surface bridge) | 1 semana | Hooks interceptan 100% llamadas GL ES 2.0 |
-| 1.2 Translation | T1.5-T1.10 (Context, buffers, textures, shaders, pipeline, cmd buffer) | 1 semana | Triangle renderizado con color sólido |
-| 1.3 Swapchain | T1.11-T1.13 (VkSwapchainKHR, present, frame pacing) | 3 días | Textured quad a 60 FPS |
-| 1.4 FEXCore | T1.14-T1.17 (Thunk table, memory bridge, hello world, tests) | 1 semana | App ejecutando en PC via FEXCore ≥ 80% perf nativo |
-
-### 6.4 Fase 2 — Compatibilidad Media (Semana 9-16)
-
-**Objetivo**: GL ES 3.1/3.2, Vulkan 1.0/1.1, 5 juegos comerciales
-
-| Subfase | Tareas | Duración | Gate |
-|---------|--------|----------|------|
-| 2.1 GL ES 3.1/3.2 | T2.1-T2.4 (Compute, indirect draw, transform feedback, AEP) | 1 semana | GL ES 3.1/3.2 completo |
-| 2.2 Vulkan Passthrough | T2.5-T2.8 (Vulkan core, external memory fixup, native buffer fixup, ext DB) | 1 semana | Vulkan 1.0/1.1 passthrough funcional |
-| 2.3 Memory + Sync | T2.9-T2.12 (AHardwareBuffer↔dmabuf, timeline semaphores, fence, multi-thread) | 1 semana | Memory y sync layer completa |
-| 2.4 Audio/Input/Assets | T2.13-T2.15 (Audio, input mapping, asset loader) | 1 semana | 5 juegos funcionando ≥ 80% perf nativo |
-
-### 6.5 Fase 3 — Production Ready (Semana 17-24)
-
-**Objetivo**: Vulkan 1.2/1.3, 50+ juegos, installer, documentación
-
-| Subfase | Tareas | Duración | Gate |
-|---------|--------|----------|------|
-| 3.1 Vulkan 1.2/1.3 | T3.1-T3.4 (Timeline semaphores, 8-bit storage, dynamic rendering, sync2) | 1 semana | Vulkan 1.2/1.3 features |
-| 3.2 Tools + Debug | T3.5-T3.8 (API tracer, profiler, compat DB, shader debug info) | 1 semana | Herramientas operativas |
-| 3.3 Distribution | T3.9-T3.12 (Installer, auto-updater, config UI, documentation) | 1 semana | Installer + docs completos |
-| 3.4 Testing + Validation | T3.13-T3.16 (CTS completo, benchmarking, security audit, beta testing) | 1 semana | Production ready, CTS > 95% pass |
-
-### 6.6 Matriz de Dependencias de Tareas
-
-| Tarea | Depende de | Bloquea |
-|-------|-----------|---------|
-| T1.1 (EGL hook) | T0.1, T0.2 | T1.4, T1.11 |
-| T1.2 (GLES hook) | T0.1, T0.2 | T1.5, T1.8 |
-| T1.3 (Vulkan hook) | T0.1, T0.2 | T1.5, T2.5 |
-| T1.4 (Surface bridge) | T1.1 | T1.11 |
-| T1.5 (Context state) | T1.2, T1.3 | T1.6, T1.7, T1.9, T1.10 |
-| T1.6 (Buffer mgmt) | T1.5 | T1.10 |
-| T1.7 (Texture mgmt) | T1.5 | T1.10 |
-| T1.8 (Shader compile) | T1.2 | T1.9 |
-| T1.9 (Pipeline) | T1.5, T1.8 | T1.10 |
-| T1.10 (Cmd buffer) | T1.6, T1.7, T1.9 | T1.11 |
-| T1.11 (Swapchain) | T1.4, T1.10 | T1.12 |
-| T1.12 (Present) | T1.11 | T1.16 |
-| T1.14 (Thunk table) | T0.5 | T1.15, T1.16 |
-| T1.15 (Memory bridge) | T1.14 | T1.16 |
-| T1.16 (FEXCore demo) | T1.12, T1.15 | Fase 2 |
+**Gate Fase 0**: Estructura de proyecto lista, meson compila, headers de Vulkan disponibles, vkcube ejecuta.
 
 ---
 
-## 7. Skills Recomendadas y su Uso
+### Fase 1 — ICD Proxy Mínimo y Prueba Local x86-64 (8 días)
 
-Este plan está diseñado para ejecutarse con el sistema **agentic-orchestrator** y skills complementarias. Cada agente debe usar las skills indicadas para su dominio.
+**Objetivo**: Interceptar llamadas Vulkan básicas de una app local (vkcube) y enviarlas al daemon host mediante ring buffer.
 
-### 7.1 Skill Principal: agentic-orchestrator
+| Paso | ID | Descripción | Entregable | Duración | Método de prueba |
+|------|----|-------------|------------|----------|------------------|
+| 1.1 | T1.1 | Crear esqueleto de `libagtl_vulkan_proxy.so` | Lib compila y se carga | 0.5 día | `VK_ICD_FILENAMES` apunta al .so; `vkEnumerateInstanceExtensionProperties` responde |
+| 1.2 | T1.2 | Implementar interceptación de `vkCreateInstance` | Función wrapper captura creación de instancia | 1 día | App de prueba llama vkCreateInstance; log muestra la llamada interceptada |
+| 1.3 | T1.3 | Implementar interceptación de `vkCreateDevice` | Función wrapper captura creación de dispositivo | 1 día | App de prueba llama vkCreateDevice; log muestra la llamada interceptada |
+| 1.4 | T1.4 | Crear esqueleto del daemon renderer host | Proceso host compila y arranca | 1 día | Ejecutar daemon; no crashea al iniciar |
+| 1.5 | T1.5 | Implementar ring buffer básico en `mmap` (productor) | Cliente escribe al ring buffer | 1 día | Cliente escribe 100 comandos ficticios; host los lee correctamente |
+| 1.6 | T1.6 | Implementar ring buffer básico en `mmap` (consumidor) | Host lee del ring buffer | 1 día | Host lee comandos escritos por cliente; orden preservado |
+| 1.7 | T1.7 | Conectar vkQueueSubmit al ring buffer | Comandos de dibujado se serializan al buffer | 1.5 días | vkcube envía comandos; host los recibe y los imprime por consola |
+| 1.8 | T1.8 | Implementar serializador binario plano mínimo (Opcode | Tamaño | Payload) | Comandos serializados deserializables | 1 día | Comando conocido se serializa y deserializa sin pérdida de datos |
+| 1.9 | T1.9 | Implementar futex/eventfd para sincronización productor-consumidor | Cliente y host se sincronizan sin bloqueos | 1 día | Cliente y host procesan comandos alternados sin deadlock |
+| 1.10 | T1.10 | Prueba end-to-end: vkcube → ICD proxy → ring buffer → daemon host | Frame renderizado en host | 2 días | vkcube ejecuta; ventana del host muestra triángulo renderizado |
+
+**Gate Fase 1**: vkcube ejecuta completamente; frame renderizado en ventana del host; overhead < 10% vs vkcube nativo.
+
+---
+
+### Fase 2 — Zero-Copy, dma-buf y Presentación (8 días)
+
+**Objetivo**: Compartir memoria física entre cliente y host sin copias; presentar frames en Wayland/X11.
+
+| Paso | ID | Descripción | Entregable | Duración | Método de prueba |
+|------|----|-------------|------------|----------|------------------|
+| 2.1 | T2.1 | Implementar `VK_KHR_external_memory_fd` en el daemon host | Host exporta memoria como fd | 1 día | Host crea VkDeviceMemory y exporta fd válido |
+| 2.2 | T2.2 | Implementar importación de `dma-buf` en el cliente | Cliente importa fd como memoria Vulkan | 1 día | Cliente importa fd exportado por host; puede usarlo como VkImage |
+| 2.3 | T2.3 | Implementar `SCM_RIGHTS` sobre socket UNIX para pasar fds | File descriptors pasados entre procesos | 1 día | Socket UNIX transfiere fd de memoria; host y cliente acceden a la misma memoria física |
+| 2.4 | T2.4 | Implementar `VK_KHR_timeline_semaphore` cliente↔servidor | Sincronización sin bloqueos | 1.5 días | Cliente señala semáforo; host espera y procede; sin deadlock |
+| 2.5 | T2.5 | Implementar VkSwapchainKHR en el daemon host | Swapchain creada en el host | 1 día | Host crea swapchain contra Wayland/X11 |
+| 2.6 | T2.6 | Implementar presentación de frame en el host | Frame presentado en pantalla | 1 día | vkcube muestra frame en ventana del host |
+| 2.7 | T2.7 | Implementar ciclo de vida de superficie (recrear swapchain) | Swapchain se recrea sin perder estado | 1 día | Redimensionar ventana; swapchain se recrea; rendering continúa |
+| 2.8 | T2.8 | Prueba de zero-copy: medir ancho de banda memoria compartida | Informe de rendimiento memoria | 1 día | Medición muestra cero copias de texturas entre procesos |
+| 2.9 | T2.9 | Prueba de sincronización: detectar race conditions | Informe de sincronización | 0.5 día | Validation layers de Vulkan no reportan errores |
+| 2.10 | T2.10 | Integración completa: vkcube con zero-copy y presentación | Flujo completo funcional | 2 días | vkcube renderiza con zero-copy; 60 FPS estables |
+
+**Gate Fase 2**: vkcube ejecuta con zero-copy; presentación en pantalla; CTS Vulkan 1.0 > 80% pass.
+
+---
+
+### Fase 3 — Compatibilidad Media y Juegos Reales (10 días)
+
+**Objetivo**: Soportar extensiones Android, más juegos, optimizar rendimiento.
+
+| Paso | ID | Descripción | Entregable | Duración | Método de prueba |
+|------|----|-------------|------------|----------|------------------|
+| 3.1 | T3.1 | Implementar fixup `VK_ANDROID_external_memory_android_hardware_buffer` | Extensión Android mapeada a host | 1 día | App con AHardwareBuffer renderiza correctamente |
+| 3.2 | T3.2 | Implementar fixup `VK_ANDROID_native_buffer` | Buffer nativo Android mapeado a swapchain | 1 día | App con native buffer presenta frames |
+| 3.3 | T3.3 | Base de datos de extensiones propietarias (VK_QCOM_*, VK_ARM_*) | `extensions-db.json` documentado | 0.5 día | Documento lista extensiones conocidas y workarounds |
+| 3.4 | T3.4 | Implementar fallback para extensiones no soportadas | Fallback graceful sin crashear | 1 día | App con extensión no soportada continúa ejecutando (con degradación) |
+| 3.5 | T3.5 | Implementar shader cache persistente en disco | Caché de pipelines serializados | 1 día | Segundo lanzamiento de vkcube usa caché; tiempo de inicio reducido |
+| 3.6 | T3.6 | Prueba con juego comercial ligero (ej. juego 2D simple) | Juego ejecuta | 2 días | Juego inicia; rendering sin artefactos graves; ≥ 30 FPS |
+| 3.7 | T3.7 | Prueba con juego comercial medio (ej. Genshin Impact ligero) | Juego ejecuta | 2 días | Juego inicia; rendering funcional; ≥ 20 FPS |
+| 3.8 | T3.8 | Optimización: batching de llamadas similares | Reducción de overhead CPU | 1 día | Overhead draw call < 200ns |
+| 3.9 | T3.9 | Prueba CTS Vulkan 1.1 completo | Informe CTS | 1 día | CTS Vulkan 1.1 > 90% pass |
+| 3.10 | T3.10 | Documentar workarounds por GPU/driver | `driver-workarounds.md` | 0.5 día | Documento cubre Intel anv, NVIDIA, AMD |
+
+**Gate Fase 3**: 3+ juegos comerciales funcionando; CTS Vulkan 1.1 > 90%; overhead < 5%.
+
+---
+
+### Fase 4 — Production Ready e Integración FEXCore/Waydroid (10 días)
+
+**Objetivo**: Vulkan 1.2/1.3, integración con Waydroid, ABI thunking, distribución.
+
+| Paso | ID | Descripción | Entregable | Duración | Método de prueba |
+|------|----|-------------|------------|----------|------------------|
+| 4.1 | T4.1 | Implementar Vulkan 1.2 features (8-bit storage, descriptor indexing) | Features funcionan en host | 1 día | App usa 8-bit storage; rendering correcto |
+| 4.2 | T4.2 | Implementar Vulkan 1.3 features (dynamic rendering, sync2) | Features funcionan en host | 1 día | App usa dynamic rendering; rendering correcto |
+| 4.3 | T4.3 | Definir ABI estable v1.0 para FEXCore/Box64 | `abi-spec.md` documentado | 0.5 día | Documento revisado y aprobado |
+| 4.4 | T4.4 | Implementar tabla de thunks para ABI ARM64→x86-64 | Thunk table compila | 1 día | Thunk table expone funciones gráficas |
+| 4.5 | T4.5 | Prueba de integración con Box64 (hello world ARM64) | App ARM64 ejecuta en host | 2 días | Binario ARM64 de hello world ejecuta y llama a AGTL |
+| 4.6 | T4.6 | Prueba de integración con FEXCore (juego ARM64 simple) | Juego ARM64 ejecuta | 2 días | Juego ARM64 inicia; gráficos renderizan |
+| 4.7 | T4.7 | Integración con Waydroid (HAL Gralloc) | Waydroid detecta AGTL | 2 días | App Android en Waydroid renderiza a través de AGTL |
+| 4.8 | T4.8 | Device spoofing: reportar perfil móvil moderno | Host reporta perfil móvil | 0.5 día | `vkGetPhysicalDeviceProperties` devuelve perfil móvil |
+| 4.9 | T4.9 | CTS completo Vulkan 1.2 + 1.3 | Informe CTS completo | 1 día | CTS > 95% pass |
+| 4.10 | T4.10 | Security audit: memory safety, sandboxing | Informe de seguridad | 1 día | No hay vulnerabilidades críticas |
+| 4.11 | T4.11 | Beta testing con comunidad | Informe de bugs y fixes | 2 días | 50+ juegos probados; bugs documentados |
+
+**Gate Fase 4**: Production ready; CTS completo > 95%; 50+ juegos en compat DB; seguridad auditada.
+
+---
+
+## 7. Métodos de Prueba e Integración por Paso
+
+### 7.1 Niveles de Prueba
+
+| Nivel | Qué se prueba | Herramientas | Cuándo |
+|-------|--------------|--------------|--------|
+| **Unitario** | Funciones individuales (serializador, ring buffer, mapeo de formatos) | C++ test framework (Catch2/Google Test) | Cada paso de implementación |
+| **Integración** | Cliente ↔ Host (ICD proxy → ring buffer → daemon) | vkcube, scripts de prueba | Después de cada fase |
+| **Sistema** | App completa (vkcube, juegos) end-to-end | RenderDoc, apitrace | Fin de cada fase |
+| **CTS** | Conformidad con especificación Vulkan/OpenGL ES | Khronos CTS | Fin de Fase 2, 3, 4 |
+| **Rendimiento** | Overhead, FPS, latencia IPC | BenchmarkDotNet, perf, vulkaninfo | Fin de cada fase |
+| **Seguridad** | Memory safety, sandboxing | Valgrind, AddressSanitizer, validation layers | Fase 4 |
+
+### 7.2 Métodos Específicos por Componente
+
+| Componente | Método de prueba | Criterio de éxito |
+|------------|------------------|-------------------|
+| **ICD Proxy** | Llamar `vkCreateInstance` desde app de prueba; verificar que el wrapper recibe la llamada | Log muestra la interceptación; no hay crasheo |
+| **Ring Buffer** | Escribir N comandos desde cliente; leer desde host; verificar orden y contenido | Todos los comandos leídos en orden correcto; sin pérdida |
+| **Serializador** | Serializar un comando conocido; deserializar; comparar campos | Todos los campos coinciden con el original |
+| **Zero-Copy / dma-buf** | Crear VkImage en host; exportar fd; importar en cliente; escribir desde cliente; leer desde host | Datos escritos en cliente son legibles en host sin copia intermedia |
+| **Timeline Semaphore** | Cliente señala semáforo con valor N; host espera valor N; host procede | Host prosigue solo después de que cliente señale; sin deadlock |
+| **Presentación** | Renderizar frame en host; verificar que aparece en pantalla | Ventana muestra el frame renderizado; sin tearing |
+| **Shader Pipeline** | Compilar shader ESSL simple a SPIR-V; crear VkPipeline; dibujar triángulo | Triángulo se renderiza con color correcto |
+| **CTS Vulkan** | Ejecutar suite de conformidad | > 90% de pruebas pasan (según fase) |
+
+### 7.3 Checklist de Integración (Fin de cada fase)
+
+- [ ] Todos los pasos de la fase completados
+- [ ] Tests unitarios pasan (100%)
+- [ ] Tests de integración pasan (100%)
+- [ ] CTS correspondiente supera el umbral de la fase
+- [ ] Rendimiento dentro del objetivo (< 5% overhead en Fase 3+)
+- [ ] Documentación actualizada
+- [ ] Graphify actualizado (`graphify update .`)
+- [ ] Revisión de código aprobada por el orchestrator
+
+---
+
+## 8. Skills Recomendadas y su Uso
+
+### 8.1 Skill Principal: agentic-orchestrator
 
 **Propósito**: Orquestar la decomposición de tareas complejas en especialistas, con pipeline Analizar → Planificar → Ejecutar → Integrar.
 
 **Uso en este proyecto**:
 - `skill({ name: "agentic-orchestrator" })` — Cargar al inicio
 - Genera `requirements-spec.md`, `architecture.md`, `implementation-plan.md`, `agent-assignments.md`
-- Despacha 8 especialistas en paralelo por fase
+- Despacha especialistas en paralelo por fase
 - Gestiona estado en `references/`
 
-### 7.2 Skills Complementarias
+### 8.2 Skills Complementarias
 
 | Skill | Propósito | Cuándo usar |
 |-------|-----------|-------------|
@@ -393,16 +451,14 @@ Este plan está diseñado para ejecutarse con el sistema **agentic-orchestrator*
 | **graphify** | Knowledge graph del codebase, queries de relaciones | Antes de cualquier grep/search/read para preguntas de codebase. `graphify query`, `graphify path`, `graphify explain`, `graphify section`, `graphify update .` |
 | **21st:21st** | Encontrar componentes UI (React/shadcn) | Para construir la Config UI y herramientas de escritorio |
 | **21st:21st-ai** | Generar UI con IA desde prompts | Para sketchear Config UI, profiler, compat DB UI |
-| **21st:21st-registry** | Publicar componentes/teemas reutilizables | Si se crea UI compartida para el equipo |
 | **ponytail** | Cambio mínimo que resuelve el problema | Para refactors y simplificaciones durante implementación |
 | **code-review** | Revisión de cambios (bugs, seguridad, edge cases) | Antes de mergear código de especialistas |
-| **agentic-orchestrator** | Orquestación multi-agente | Pipeline principal de desarrollo |
 
-### 7.3 Flujo de Uso de Skills
+### 8.3 Flujo de Uso de Skills
 
 ```
 1. skill({ name: "agentic-orchestrator" })  → Cargar orquestador
-2. context7 resolve-library-id + query-docs → Docs de Vulkan, OpenGL ES, ANGLE, DXVK, Wine, Mesa
+2. context7 resolve-library-id + query-docs → Docs de Vulkan, OpenGL ES, ANGLE, DXVK, Wine, Mesa, VirGL
 3. graphify query / path / explain          → Contexto del codebase existente
 4. subagent (especialista)                  → Ejecutar tarea asignada
 5. graphify update .                        → Mantener graph actualizado tras cambios
@@ -411,44 +467,43 @@ Este plan está diseñado para ejecutarse con el sistema **agentic-orchestrator*
 
 ---
 
-## 8. Asignaciones de Agentes (agentic-orchestrator)
+## 9. Asignaciones de Agentes (agentic-orchestrator)
 
-### 8.1 Especialistas y Scopes
+### 9.1 Especialistas y Scopes (arquitectura fusión)
 
-| Especialista | Archivo Definición | Scope Principal | Fases |
-|--------------|-------------------|-----------------|-------|
-| **backend-specialist** | `backend-specialist.md` | Core translation, memory, Vulkan/OpenGL backend | 1, 2, 3 |
-| **frontend-specialist** | `frontend-specialist.md` | Surface/window, input, config UI, compat DB UI | 1, 2, 3 |
-| **testing-specialist** | `testing-specialist.md` | CTS, unit/integration/e2e, benchmarks, compat validation | 0, 1, 3 |
-| **security-specialist** | `security-specialist.md` | Memory safety, sandboxing, input validation, security audit | 2, 3 |
-| **lowlevel-specialist** | `lowlevel-specialist.md` | Hook layer (C/C++), thunk tables, memory mapping | 1, 3 |
-| **gamedev-specialist** | `gamedev-specialist.md` | Game compatibility, render pipeline analysis, perf optimization | 2, 3 |
-| **ai-specialist** | `ai-specialist.md` | Shader compilation pipeline, SPIR-V optimization | 1, 3 |
-| **crossplatform-specialist** | `crossplatform-specialist.md` | Linux/Windows/macOS compat, FFI, build system | 0, 1, 2, 3 |
+| Especialista | Scope Principal | Fases |
+|--------------|-----------------|-------|
+| **backend-specialist** | Core translation, daemon host, ring buffer, dma-buf, serializador, Vulkan backend | 1, 2, 3, 4 |
+| **frontend-specialist** | Config UI, profiler UI, compat DB UI (C# opcional) | 3, 4 |
+| **testing-specialist** | CTS, unit/integration/e2e, benchmarks, métodos de prueba | 0, 1, 2, 3, 4 |
+| **security-specialist** | Memory safety, sandboxing, input validation, security audit | 3, 4 |
+| **lowlevel-specialist** | ICD proxy, ring buffer IPC, thunk tables, memory mapping, futex/eventfd | 1, 2, 4 |
+| **gamedev-specialist** | Game compatibility, render pipeline analysis, perf optimization, extensiones propietarias | 3, 4 |
+| **ai-specialist** | Shader compilation pipeline (glslang, SPIRV-Tools), SPIR-V optimization | 1, 2, 3 |
+| **crossplatform-specialist** | Linux/Windows compat, FFI, build system (meson/cmake), Waydroid integración | 0, 1, 2, 3, 4 |
 
-### 8.2 Protocolo de Dispatch
+### 9.2 Protocolo de Dispatch
 
 **Fase 0 (Setup) — Secuencial**:
 1. `requirements-analyst` (si cambios de requisitos)
 2. `orchestrator` (actualizar plan si necesario)
 3. Todos los especialistas en paralelo (solo tareas Fase 0)
 
-**Fases 1, 2, 3 — Paralelo**:
+**Fases 1, 2, 3, 4 — Paralelo**:
 - Despachar TODOS los especialistas simultáneamente con sus tareas de la fase
 
-### 8.3 Prompt Template para Especialistas
+### 9.3 Prompt Template para Especialistas
 
 ```markdown
-You are the [SPECIALIST-NAME] specialist for AGTL.
+You are the [SPECIALIST-NAME] specialist for AGTL (Android Graphics Translation Layer).
 
 ## Your Assignment
-[From agent-assignments.md]
+[From agent-assignments.md - specific small steps]
 
 ## Context Documents (READ FIRST)
-1. PLAN.md (este documento, raíz del proyecto)
-2. requirements-spec.md
-3. architecture.md
-4. implementation-plan.md
+1. /home/adrian/Projects/NeutronProject/PLAN.md
+2. /home/adrian/Projects/NeutronProject/TEORIA.md
+3. /home/adrian/Projects/NeutronProject/AGENTS.md
 
 ## Your Scope
 [Definido en agent-assignments.md]
@@ -459,7 +514,7 @@ You are the [SPECIALIST-NAME] specialist for AGTL.
 - read/write/edit: para operaciones de archivo
 
 ## Deliverables
-[Definidos en agent-assignments.md]
+[Definidos en agent-assignments.md - cada paso pequeño tiene su entregable]
 
 ## Restricciones
 - No modificar archivos fuera de tu scope
@@ -467,106 +522,96 @@ You are the [SPECIALIST-NAME] specialist for AGTL.
 - Usar context7 para documentación de librerías
 - Usar graphify para entendimiento del codebase
 - Reportar bloqueos inmediatamente
+- Cada paso pequeño debe tener su método de prueba definido
 ```
 
-### 8.4 Manejo de Fallos
+### 9.4 Manejo de Fallos
 
 | Escenario | Acción |
 |-----------|--------|
-| Especialista no entrega | Re-dispatch con scope reducido (máx 2 retries) |
+| Especialista no entrega un paso pequeño | Re-dispatch con scope reducido (máx 2 retries) |
 | Conflictos entre especialistas | Orchestrator resuelve, convoca especialistas afectados |
 | Context7 no disponible | websearch como fallback, documentar limitación |
 | Graphify stale | `graphify update .` antes de dispatch |
+| Prueba falla | El paso no se da por completado; se revisa y re-ejecuta |
 
 ---
 
-## 9. Diseño Visual Graphify
+## 10. Diseño Visual Graphify
 
-El diseño visual está basado en **Graphify Knowledge Graph** con diagramas Mermaid. Se encuentra en la sección de diseño visual de este plan.
-
-### 9.1 God Nodes (Nodos Principales)
+### 10.1 God Nodes (Nodos Principales)
 
 ```
 AGTL SYSTEM (ROOT)
-├── HOOK LAYER (God Node 1)        → Intercepción EGL/GLES/Vulkan
-├── TRANSLATION LAYER (God Node 2) → Traducción API
-├── HOST GRAPHICS (God Node 3)     → Vulkan 1.3+, OpenGL 4.6+, DX12
-├── CPU BRIDGE (God Node 4)        → FEXCore/Box64 ABI
-├── TOOLS/DEBUG (God Node 5)       → Tracer, Profiler, Compat DB
-├── SHADER PIPELINE (God Node 6)   → ESSL→SPIR-V→Pipeline Cache
-├── SWAPCHAIN (God Node 7)         → VkSwapchainKHR, Present, Frame Pacing
-└── MEMORY MAP (God Node 8)        → AHardwareBuffer ↔ dmabuf mapping
+├── ICD PROXY (God Node 1)        → libagtl_vulkan_proxy.so, VK_ICD_FILENAMES
+├── RING BUFFER IPC (God Node 2)  → memfd_create, mmap, futex, eventfd
+├── SERIALIZER (God Node 3)       → Opcode | Tamaño | Payload, vk.xml generation
+├── ZERO-COPY MEMORY (God Node 4) → dma-buf, VK_KHR_external_memory_fd, SCM_RIGHTS
+├── TIMELINE SEMAPHORE (God Node 5)| VK_KHR_timeline_semaphore, sync sin bloqueos
+├── DAEMON RENDERER (God Node 6)  → Proceso host, Vulkan real, Mesa anv, Wayland/X11
+├── SHADER PIPELINE (God Node 7)  → ESSL→SPIR-V→Pipeline Cache
+├── CPU BRIDGE (God Node 8)       → FEXCore/Box64 ABI, thunks ARM↔x86
+└── TOOLS (God Node 9)            → Tracer, Profiler, Compat DB, Config UI
 ```
 
-### 9.2 Flujo de Datos (Frame Rendering)
+### 10.2 Flujo de Datos (Frame Rendering)
 
 ```
-App → Hook Layer → Translation Layer → Shader Pipeline → Host Vulkan → Swapchain → App
-                                    ↑                                    ↓
-                              ←───── CPU Bridge (ARM→x86 thunks) ───────
+App Android → ICD Proxy → Ring Buffer (mmap) → Serializador → Daemon Host → Vulkan Host (Mesa anv) → Pantalla
+                                    ↑                                        ↓
+                              ←───── Timeline Semaphore (sync sin bloqueos) ──
+                                    ↓
+                              Zero-Copy (dma-buf + SCM_RIGHTS)
 ```
 
-### 9.3 Comunidades (Community Detection)
-
-| Comunidad | Nodos | Especialista | Cohesión |
-|-----------|-------|--------------|----------|
-| **A: Traducción Gráfica** | GL ES→Vulkan, GL ES→GL, Vulkan→Vulkan, Memory, Sync | backend-specialist | ALTA |
-| **B: Intercepción** | EGL hook, GLES hook, Vulkan hook, Surface | lowlevel-specialist | ALTA |
-| **C: Shaders** | ESSL/GLSL, glslang, SPIR-V, SPIRV-Tools, Pipeline Cache | ai-specialist | ALTA |
-| **D: Integración CPU** | Thunk, Memory Bridge, FEXCore, Box64 | lowlevel + crossplatform | MEDIA |
-| **E: Herramientas** | Tracer, Profiler, Compat DB, Config UI | frontend + gamedev + testing | BAJA |
-
-### 9.4 Queries Graphify Recomendadas
+### 10.3 Queries Graphify Recomendadas
 
 ```bash
 # Explorar god nodes
-graphify explain "Translation Layer"
-graphify explain "Hook Layer"
-graphify explain "CPU Bridge"
+graphify explain "ICD Proxy"
+graphify explain "Ring Buffer IPC"
+graphify explain "Zero-Copy Memory"
+graphify explain "Daemon Renderer"
 
 # Rutas entre componentes
-graphify path "EGL" "VkSurfaceKHR"
-graphify path "AHardwareBuffer" "VkImage"
-graphify path "ESSL" "SPIR-V"
+graphify path "vkCreateInstance" "Ring Buffer"
+graphify path "dma-buf" "VkImage"
+graphify path "Timeline Semaphore" "Host Renderer"
 
 # Contexto amplio
-graphify query "Vulkan memory allocation Android"
-graphify query "OpenGL ES to Vulkan translation"
-graphify query "ARM64 thunk x86-64 syscall"
-
-# Secciones específicas
-graphify section "Memory Translation"
-graphify section "Shader Pipeline"
+graphify query "Vulkan ICD proxy interception"
+graphify query "memfd_create mmap ring buffer graphics"
+graphify query "dma-buf Vulkan external memory fd"
 
 # Mantener graph actualizado (tras modificaciones de código)
 graphify update .
 ```
 
-### 9.5 Reglas @AGENTS.md (graphify)
+### 10.4 Reglas @AGENTS.md (graphify)
 
 El archivo `@AGENTS.md` en la raíz del proyecto establece:
-- Usar graphify query/path/explain ANTES de cualquier grep/search/read para preguntas de codebase
+- Usar `graphify query`/`path`/`explain` ANTES de cualquier grep/search/read para preguntas de codebase
 - Leer archivos solo para líneas que el graph ya ubicó
 - Después de modificar código, ejecutar `graphify update .`
 - No flaggear como churn el gran diff de graph.json en builds
 
 ---
 
-## 10. Referencias para Agentes (Context Management)
+## 11. Referencias para Agentes (Context Management)
 
-### 10.1 Documentos Obligatorios (Orden de Lectura)
+### 11.1 Documentos Obligatorios (Orden de Lectura)
 
 | Prioridad | Documento | Propósito |
 |-----------|-----------|-----------|
 | **CRÍTICA** | `PLAN.md` (este documento) | Plan maestro consolidado |
-| **CRÍTICA** | `requirements-spec.md` | Requisitos completos |
-| **CRÍTICA** | `architecture.md` | Arquitectura y componentes |
-| **ALTA** | `implementation-plan.md` | Plan detallado por fases |
+| **CRÍTICA** | `TEORIA.md` | Diseño teórico detallado |
+| **CRÍTICA** | `AGENTS.md` | Reglas de graphify y navegación |
+| **ALTA** | `diseno.md` | Propuesta técnica de arquitectura 4 capas |
 | **MEDIA** | `agent-assignments.md` | Asignaciones por especialista |
 
 Todos los documentos residen en `/home/adrian/Projects/NeutronProject/references/`
 
-### 10.2 Contexto Externo (Context7 IDs)
+### 11.2 Contexto Externo (Context7 IDs)
 
 | Biblioteca | Context7 ID | Especialistas |
 |------------|-------------|---------------|
@@ -578,11 +623,13 @@ Todos los documentos residen en `/home/adrian/Projects/NeutronProject/references
 | Wine | `/git_gitlab_winehq_org/wine_wine` | lowlevel, crossplatform |
 | VirGL/Venus | `/xuehuihui/virglrenderer` | backend |
 
-### 10.3 Esquema de Directorios de Outputs
+### 11.3 Esquema de Directorios de Outputs
 
 ```
 references/
 ├── PLAN.md
+├── TEORIA.md
+├── diseno.md
 ├── requirements-spec.md
 ├── architecture.md
 ├── implementation-plan.md
@@ -600,15 +647,15 @@ references/
 
 ---
 
-## 11. Enlaces y Referencias Cruzadas
+## 12. Enlaces y Referencias Cruzadas
 
-### 11.1 Enlace con @AGENTS.md
+### 12.1 Enlace con @AGENTS.md
 
 Este `PLAN.md` está enlazado con `@AGENTS.md` (raíz del proyecto). El archivo `AGENTS.md` contiene las reglas de **graphify** que deben seguirse durante toda la implementación:
 
 > **Regla clave**: Cuando `graphify-out/graph.json` existe, ejecutar `graphify query "<pregunta>"` ANTES del primer grep, search o lectura de archivo fuente para preguntas de codebase. Poner esta regla en cada prompt de subagente que explore código.
 
-### 11.2 Referencias Arquitecturales Externas
+### 12.2 Referencias Arquitecturales Externas
 
 | Proyecto | Relevancia | Context7 ID |
 |----------|------------|-------------|
@@ -622,40 +669,56 @@ Este `PLAN.md` está enlazado con `@AGENTS.md` (raíz del proyecto). El archivo 
 
 ---
 
-## 12. Criterios de Aceptación y Salida
+## 13. Criterios de Aceptación y Salida
 
-### 12.1 Criterios por Fase
+### 13.1 Criterios por Paso (Cada paso pequeño debe cumplir)
+
+- [ ] Código compila sin errores
+- [ ] Test unitario pasa (si aplica)
+- [ ] Método de prueba definido y ejecutado
+- [ ] Documentación actualizada en `references/specialist-outputs/[nombre]/`
+- [ ] Graphify actualizado (`graphify update .`)
+
+### 13.2 Criterios por Fase
 
 **Fase 0 (Setup)**:
-- [ ] `dotnet build` exitoso en todos los proyectos
-- [ ] `meson compile` exitoso para nativos
-- [ ] CI/CD pipeline funcional
-- [ ] CTS runner ejecutando
-- [ ] ABI FEXCore/Box64 documentado
+- [ ] Estructura de directorios creada
+- [ ] `meson setup build` + `meson compile` exitoso
+- [ ] Headers de Vulkan disponibles
+- [ ] vkcube compila y ejecuta en host
+- [ ] `.opencode/setup.sh` funcional en Arch/CachyOS
 
-**Fase 1 (MVP)**:
-- [ ] GL ES 2.0/3.0 triangle + textured quad
-- [ ] 60 FPS estable
-- [ ] FEXCore integration (hello world)
-- [ ] CTS GL ES 2.0: > 80% pass
+**Fase 1 (ICD Proxy Mínimo)**:
+- [ ] `libagtl_vulkan_proxy.so` carga vía `VK_ICD_FILENAMES`
+- [ ] `vkCreateInstance` y `vkCreateDevice` interceptados
+- [ ] Ring buffer productor/consumidor funciona
+- [ ] vkcube renderiza triángulo en ventana del host
 - [ ] Overhead < 10% vs nativo
 
-**Fase 2 (Compatibilidad Media)**:
-- [ ] GL ES 3.1/3.2 completo
-- [ ] Vulkan 1.0/1.1 passthrough
-- [ ] 5 juegos funcionando (incl. 1 pesado)
-- [ ] CTS GL ES 3.0/3.1: > 90% pass
-- [ ] Performance ≥ 80% nativo
+**Fase 2 (Zero-Copy y Presentación)**:
+- [ ] `dma-buf` + `VK_KHR_external_memory_fd` funciona
+- [ ] `VK_KHR_timeline_semaphore` sincroniza cliente-host
+- [ ] Swapchain presentada en Wayland/X11
+- [ ] Zero-copy verificado (sin copias de textura entre procesos)
+- [ ] CTS Vulkan 1.0 > 80% pass
 
-**Fase 3 (Production Ready)**:
-- [ ] Vulkan 1.2/1.3 features
-- [ ] 50+ juegos en compat DB
-- [ ] Installer + updater funcional
-- [ ] Documentación completa
-- [ ] CTS completo: > 95% pass
+**Fase 3 (Compatibilidad Media)**:
+- [ ] Extensiones Android mapeadas a host
+- [ ] Shader cache persistente funciona
+- [ ] 3+ juegos comerciales ejecutando ≥ 30 FPS
+- [ ] Overhead < 5%
+- [ ] CTS Vulkan 1.1 > 90% pass
+
+**Fase 4 (Production Ready)**:
+- [ ] Vulkan 1.2/1.3 features implementados
+- [ ] ABI estable v1.0 para FEXCore/Box64
+- [ ] Integración con Box64/FEXCore probada
+- [ ] Integración con Waydroid probada
+- [ ] CTS completo > 95% pass
 - [ ] Security audit aprobado
+- [ ] 50+ juegos en compat DB
 
-### 12.2 Checklist de Integración (Fase 4)
+### 13.3 Checklist de Integración Final (Fase 4)
 
 - [ ] Todos los especialistas entregaron deliverables
 - [ ] No hay conflictos de scope
@@ -663,41 +726,43 @@ Este `PLAN.md` está enlazado con `@AGENTS.md` (raíz del proyecto). El archivo 
 - [ ] Performance overhead < 5%
 - [ ] Documentación completa
 - [ ] Security audit aprobado
-- [ ] Integración FEXCore funcional
+- [ ] Integración FEXCore/Box64 funcional
+- [ ] Integración Waydroid funcional
 
 ---
 
-## 13. Riesgos y Mitigación
+## 14. Riesgos y Mitigación
 
 | Riesgo | Probabilidad | Impacto | Mitigación |
 |--------|--------------|---------|------------|
-| Extensiones Android propietarias (VK_QCOM_*, VK_ARM_*) | Alta | Alto | Fallback DB; priorizar top 20 juegos; documentar limitaciones |
-| Sincronización Vulkan explícita | Media | Alto | Timeline semaphores host-side; validar con CTS |
+| Extensiones Android propietarias (VK_QCOM_*, VK_ARM_*) | Alta | Alto | Base de datos de workarounds; priorizar top 20 juegos |
+| Sincronización Vulkan explícita (cliente-host) | Media | Alto | Timeline semaphores; validar con CTS |
 | Shader compilation variance | Media | Media | Pipeline cache persistente; background compilation |
 | Memory model differences (Unified vs Discrete) | Alta | Alto | Explicit memory types; `VK_EXT_memory_budget` |
-| Driver bugs host GPU | Media | Medio | Workaround database; validation layers obligatorias |
+| Driver bugs host GPU (Intel anv en i5-6500) | Media | Medio | Workaround database; validation layers obligatorias |
 | Integración FEXCore/Box64 inestable | Media | Alto | ABI estable v1.0; tests de integración CI; fallback a Box64 |
-| Performance regression | Medio | Medio | Benchmark suite en CI; alertas si overhead > 5% |
+| Performance regression en ring buffer | Medio | Medio | Benchmark suite en CI; alertas si latencia IPC > 50µs |
+| Poco espacio en disco (laptop) | Alta | Medio | No instalar Android Studio en laptop; desarrollar en PC principal |
 
 ---
 
-## 14. Próximos Pasos
+## 15. Próximos Pasos
 
-1. **Revisar y aprobar** este `PLAN.md` (documento maestro)
+1. **Revisar y aprobar** este `PLAN.md` v2.0 (arquitectura fusión)
 2. **Cargar skill**: `skill({ name: "agentic-orchestrator" })`
-3. **Configurar entorno de desarrollo**: .NET 10 SDK, Vulkan SDK, Android NDK, meson, cmake, glslang, SPIRV-Tools
-4. **Establecer CI/CD**: GitHub Actions con build + tests + CTS
+3. **Configurar entorno de desarrollo**: Ejecutar `.opencode/setup.sh` en la laptop (CachyOS/Arch)
+4. **Verificar dependencias obligatorias**: git, gcc, meson, cmake, vulkan-devel, glslang, spirv-tools
 5. **Iniciar Fase 0 (Setup)** con dispatch paralelo de especialistas
-6. **Iniciar Fase 1 (MVP)** con dispatch paralelo de especialistas
+6. **Iniciar Fase 1 (ICD Proxy Mínimo)** con dispatch paralelo de especialistas
 
 ---
 
-## 15. Nota Importante
+## 16. Nota Importante
 
-> **Este documento es el resultado de la fase de planificación. No se ha creado ninguna línea de código.** La implementación debe seguir estrictamente este plan y las referencias aquí documentadas. Cualquier agente que inicie trabajo debe leer primero `PLAN.md`, luego `requirements-spec.md` y `architecture.md`, y usar `context7` + `graphify` para obtener contexto antes de escribir código.
+> **Este documento es el resultado de la fase de planificación. No se ha creado ninguna línea de código.** La implementación debe seguir estrictamente este plan y las referencias aquí documentadas. Cualquier agente que inicie trabajo debe leer primero `PLAN.md`, luego `TEORIA.md` y `AGENTS.md`, y usar `context7` + `graphify` para obtener contexto antes de escribir código.
 
 ---
 
-**ID de Sesión**: 20261222T000000Z  
-**Última actualización**: 2026-12-22  
+**ID de Sesión**: 20261226T000000Z  
+**Última actualización**: 2026-12-26  
 **Siguiente revisión**: Tras aprobación del plan y antes de iniciar Fase 0
