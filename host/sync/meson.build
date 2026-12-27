@@ -8,5 +8,6 @@ sync_sources = [
 shared_library('agtl_sync', sync_sources,
     dependencies: [vulkan_dep],
     include_directories: [inc_shared, inc_shared_types],
+    link_with: [ring_buffer_lib],
     install: true,
 )

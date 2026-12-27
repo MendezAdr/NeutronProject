@@ -14,6 +14,7 @@
 #include <cstdio>
 #include <cstring>
 #include <fcntl.h>
+#include <sstream>
 #include <string>
 #include <linux/futex.h>
 #include <sys/mman.h>
@@ -197,10 +198,11 @@ bool agtl_ring_connect(const char* path) {
     }
     buf[n] = '\0';
 
+    std::istringstream iss(buf);
     long pid = 0;
     long fd = -1;
-    char extra = '\0';
-    if (std::sscanf(buf, "%ld %ld %c", &pid, &fd, &extra) != 2 ||
+    std::string extra;
+    if (!(iss >> pid >> fd) || static_cast<bool>(iss >> extra) ||
         pid <= 0 || fd < 0 || fd > INT_MAX) {
         return false;
     }

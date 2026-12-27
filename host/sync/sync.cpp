@@ -7,10 +7,10 @@
 #endif
 
 #include "sync.h"
-#include "../../client/ring_buffer/ring_buffer.h" // host/sync/meson.build no incluye client/ring_buffer
 
 #include <linux/futex.h>
 #include <sys/syscall.h>
+#include <time.h>
 #include <unistd.h>
 #include <vulkan/vulkan.h>
 #include "types.h"

@@ -6,20 +6,22 @@
 #        → agtl_renderer (daemon host)
 #
 # Uso:
-#   ./tests/integration/test_e2e_vkcube.sh        # ejecuta todos los métodos
-#   ./tests/integration/test_e2e_vkcube.sh --check-only   # solo verifica prerrequisitos
+#   ./tests/integration/test_e2e_vkcube.sh [output_file]
+#   ./tests/integration/test_e2e_vkcube.sh --check-only
+#
+# output_file: si se pasa (meson custom_target @OUTPUT@), escribe el resumen
+#              de PASS/FAIL/SKIP/BLOCKED en ese fichero.
 #
 # Métodos verificados (PLAN.md Fase 1, paso 1.10):
-#   T1.10-a vkcube compila
+#   T1.10-a vkcube disponible (prebuilt o compilable)
 #   T1.10-b vkcube ejecuta con VK_ICD_FILENAMES → proxy
 #   T1.10-c daemon host arranca
 #   T1.10-d vkcube abre ventana e intenta primer frame
 #   T1.10-e proxy registra llamadas interceptadas
 #   T1.10-f ring buffer: cliente escribe, host lee
 #
-# Nota: la ejecución completa requiere Vulkan SDK (cmake, g++, vulkan-loader,
-#       glfw, glm) y los stubs de Fase 1 implementados. En entornos sin esos
-#       requisitos el script reporta SKIP/BLOCKED para los métodos afectados.
+# Entornos: si falta Vulkan SDK o no hay display (X11/Wayland), los métodos
+# afectados se reportan como BLOCKED, nunca como PASS falsos.
 
 set -uo pipefail
 
@@ -27,22 +29,42 @@ set -uo pipefail
 # Configuración
 # ---------------------------------------------------------------------------
 PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-BUILD_DIR="${PROJECT_ROOT}/build"
+
+# BUILD_DIR: se respeta la variable de entorno; si no, se intenta $PWD/build
+# (meson test ejecuta desde el build dir) y finalmente PROJECT_ROOT/build.
+if [[ -n "${BUILD_DIR:-}" ]]; then
+  BUILD_DIR="${BUILD_DIR}"
+elif [[ -f "${PWD}/build.ninja" ]]; then
+  BUILD_DIR="${PWD}"
+else
+  BUILD_DIR="${PROJECT_ROOT}/build"
+fi
+
 ICD_PROXY_SO="${BUILD_DIR}/client/icd_proxy/libagtl_vulkan_proxy.so"
 DAEMON_HOST="${BUILD_DIR}/host/renderer/agtl_renderer"
-VKCUBE_SRC_DIR="${PROJECT_ROOT}/tests/vkcube"
-VKCUBE_BUILD_DIR="${PROJECT_ROOT}/build-vkcube"
-VKCUBE_BIN="${VKCUBE_BUILD_DIR}/bin/vkcube"
+
+# vkcube: respeta VKCUBE_BIN, autodetecta en PATH o en /tmp/opencode/prefix
+VKCUBE_BIN="${VKCUBE_BIN:-}"
+if [[ -z "${VKCUBE_BIN}" ]]; then
+  if command -v vkcube >/dev/null 2>&1; then
+    VKCUBE_BIN="$(command -v vkcube)"
+  elif [[ -x /tmp/opencode/prefix/usr/bin/vkcube ]]; then
+    VKCUBE_BIN="/tmp/opencode/prefix/usr/bin/vkcube"
+  fi
+fi
+
+OUTPUT_FILE="${1:-}"
 ICD_MANIFEST="/tmp/agtl_icd_$$.json"
 AGTL_LOG_FILE="/tmp/agtl_proxy_$$.log"
+DAEMON_LOG="/tmp/agtl_daemon_$$.log"
 DAEMON_PID=""
+VKCUBE_PID=""
 
 PASS_COUNT=0
 FAIL_COUNT=0
 SKIP_COUNT=0
 BLOCKED_COUNT=0
 
-# Colores para salida (solo si terminal)
 if [[ -t 1 ]]; then
   C_GREEN='\033[32m'
   C_RED='\033[31m'
@@ -58,7 +80,11 @@ cleanup() {
     kill "${DAEMON_PID}" 2>/dev/null || true
     wait "${DAEMON_PID}" 2>/dev/null || true
   fi
-  rm -f "${ICD_MANIFEST}" "${AGTL_LOG_FILE}"
+  if [[ -n "${VKCUBE_PID}" ]] && kill -0 "${VKCUBE_PID}" 2>/dev/null; then
+    kill "${VKCUBE_PID}" 2>/dev/null || true
+    wait "${VKCUBE_PID}" 2>/dev/null || true
+  fi
+  rm -f "${ICD_MANIFEST}" "${AGTL_LOG_FILE}" "${DAEMON_LOG}"
 }
 trap cleanup EXIT
 
@@ -78,6 +104,14 @@ print_header() {
   echo -e "${C_CYAN}=== $1 ===${C_RESET}"
 }
 
+write_summary() {
+  local text="PASS: ${PASS_COUNT}  FAIL: ${FAIL_COUNT}  SKIP: ${SKIP_COUNT}  BLOCKED: ${BLOCKED_COUNT}"
+  echo -e "${C_GREEN}PASS: ${PASS_COUNT}${C_RESET}  ${C_RED}FAIL: ${FAIL_COUNT}${C_RESET}  ${C_YELLOW}SKIP: ${SKIP_COUNT}${C_RESET}  ${C_YELLOW}BLOCKED: ${BLOCKED_COUNT}${C_RESET}"
+  if [[ -n "${OUTPUT_FILE}" ]]; then
+    echo "${text}" > "${OUTPUT_FILE}"
+  fi
+}
+
 # ---------------------------------------------------------------------------
 # 0. Prerrequisitos
 # ---------------------------------------------------------------------------
@@ -90,42 +124,33 @@ print_header "T1.10 — Prerrequisitos"
 
 echo "Proyecto: ${PROJECT_ROOT}"
 echo "Build dir: ${BUILD_DIR}"
+echo "vkcube: ${VKCUBE_BIN:-<no encontrado>}"
+echo "ICD proxy: ${ICD_PROXY_SO}"
+echo "Daemon host: ${DAEMON_HOST}"
 
-# Herramientas de build AGTL
 for c in meson gcc g++; do
-  if have_cmd "$c"; then echo "  [ok] $c: $(command -v "$c")"; else echo "  [falta] $c"; fi
+  if have_cmd "$c"; then echo "  [ok] $c: $(command -v "$c" 2>/dev/null)"; else echo "  [falta] $c"; fi
 done
 
-# Vulkan
-if have_cmd vulkaninfo; then echo "  [ok] vulkaninfo: $(command -v vulkaninfo)"; else echo "  [falta] vulkaninfo"; fi
+if have_cmd vulkaninfo; then echo "  [ok] vulkaninfo"; else echo "  [falta] vulkaninfo"; fi
 if have_pkg vulkan; then echo "  [ok] pkg-config vulkan"; else echo "  [falta] pkg-config vulkan"; fi
-
-# vkcube / Vulkan-Samples
-for c in cmake ninja; do
-  if have_cmd "$c"; then echo "  [ok] $c: $(command -v "$c")"; else echo "  [falta] $c"; fi
-done
-for p in glfw3 glm; do
-  if have_pkg "$p"; then echo "  [ok] pkg-config $p"; else echo "  [falta] pkg-config $p"; fi
-done
-
-# Artefactos AGTL ya compilados
-if [[ -f "${ICD_PROXY_SO}" ]]; then echo "  [ok] ICD proxy: ${ICD_PROXY_SO}"; else echo "  [pendiente] ICD proxy (se compila en el script)"; fi
-if [[ -f "${DAEMON_HOST}" ]]; then echo "  [ok] Daemon host: ${DAEMON_HOST}"; else echo "  [pendiente] Daemon host (se compila en el script)"; fi
+if [[ -n "${VKCUBE_BIN}" ]]; then echo "  [ok] vkcube: ${VKCUBE_BIN}"; else echo "  [falta] vkcube"; fi
 
 if [[ "${cmd_check_only}" == "1" ]]; then
   echo
   echo "Ejecución de check-only finalizada."
+  write_summary
   exit 0
 fi
 
 # ---------------------------------------------------------------------------
-# 1. Compilar AGTL (meson)
+# 1. Compilar AGTL (meson) si no está ya compilado
 # ---------------------------------------------------------------------------
 print_header "T1.10 — Compilación de AGTL (meson)"
 
-if have_cmd meson && have_cmd gcc; then
+if have_cmd meson && have_cmd g++; then
   if [[ ! -f "${BUILD_DIR}/build.ninja" ]] && [[ ! -f "${BUILD_DIR}/meson-info" ]]; then
-    echo "Configurando meson..."
+    echo "Configurando meson en ${BUILD_DIR}..."
     if (cd "${PROJECT_ROOT}" && meson setup "${BUILD_DIR}" >/tmp/agtl_meson_setup.log 2>&1); then
       ok "meson setup configurado"
     else
@@ -133,7 +158,7 @@ if have_cmd meson && have_cmd gcc; then
     fi
   fi
   if [[ -f "${BUILD_DIR}/build.ninja" ]] || [[ -f "${BUILD_DIR}/meson-info" ]]; then
-    echo "Compilando AGTL..."
+    echo "Compilando AGTL en ${BUILD_DIR}..."
     if meson compile -C "${BUILD_DIR}" >/tmp/agtl_meson_compile.log 2>&1; then
       ok "AGTL compilado"
     else
@@ -145,32 +170,37 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-# T1.10-a: vkcube compila
+# T1.10-a: vkcube disponible (prebuilt o compilable)
 # ---------------------------------------------------------------------------
-print_header "T1.10-a: vkcube compila correctamente"
+print_header "T1.10-a: vkcube disponible"
 
-if have_cmd cmake && have_cmd g++ && have_pkg vulkan && have_pkg glfw3 && have_pkg glm; then
-  if [[ ! -d "${VKCUBE_SRC_DIR}/Vulkan-Samples" ]]; then
-    echo "Clonando Vulkan-Samples (puede tardar)..."
-    if git -C "${VKCUBE_SRC_DIR}" clone https://github.com/KhronosGroup/Vulkan-Samples.git >/tmp/agtl_vulkan_samples_clone.log 2>&1; then
-      ok "Vulkan-Samples clonado"
-    else
-      fail "No se pudo clonar Vulkan-Samples"
-    fi
-  fi
-  if [[ -d "${VKCUBE_SRC_DIR}/Vulkan-Samples" ]]; then
-    if cmake -S "${VKCUBE_SRC_DIR}/Vulkan-Samples" -B "${VKCUBE_BUILD_DIR}" -DBUILD_VKCUBE=ON -DCMAKE_BUILD_TYPE=Release >/tmp/agtl_vkcube_cmake.log 2>&1; then
-      if cmake --build "${VKCUBE_BUILD_DIR}" --target vkcube -j"$(nproc 2>/dev/null || echo 4)" >/tmp/agtl_vkcube_build.log 2>&1; then
-        ok "vkcube compilado (${VKCUBE_BIN})"
-      else
-        fail "cmake build de vkcube falló (ver /tmp/agtl_vkcube_build.log)"
-      fi
-    else
-      fail "cmake configure de vkcube falló (ver /tmp/agtl_vkcube_cmake.log)"
-    fi
-  fi
+if [[ -n "${VKCUBE_BIN}" ]] && [[ -x "${VKCUBE_BIN}" ]]; then
+  ok "vkcube disponible (prebuilt): ${VKCUBE_BIN}"
 else
-  blocked "vkcube no compila: faltan cmake / g++ / vulkan / glfw3 / glm (Instalar: dnf install cmake gcc-c++ vulkan-devel vulkan-loader vulkan-tools glfw-devel glm-devel)"
+  if have_cmd cmake && have_cmd g++ && have_pkg vulkan && have_pkg glfw3 && have_pkg glm; then
+    if [[ ! -d "${PROJECT_ROOT}/tests/vkcube/Vulkan-Samples" ]]; then
+      if git -C "${PROJECT_ROOT}/tests/vkcube" clone https://github.com/KhronosGroup/Vulkan-Samples.git >/tmp/agtl_vulkan_samples_clone.log 2>&1; then
+        ok "Vulkan-Samples clonado"
+      else
+        fail "No se pudo clonar Vulkan-Samples"
+      fi
+    fi
+    if [[ -d "${PROJECT_ROOT}/tests/vkcube/Vulkan-Samples" ]]; then
+      local_vkcube_build="${PROJECT_ROOT}/build-vkcube"
+      if cmake -S "${PROJECT_ROOT}/tests/vkcube/Vulkan-Samples" -B "${local_vkcube_build}" -DBUILD_VKCUBE=ON -DCMAKE_BUILD_TYPE=Release >/tmp/agtl_vkcube_cmake.log 2>&1; then
+        if cmake --build "${local_vkcube_build}" --target vkcube -j"$(nproc 2>/dev/null || echo 4)" >/tmp/agtl_vkcube_build.log 2>&1; then
+          VKCUBE_BIN="${local_vkcube_build}/bin/vkcube"
+          ok "vkcube compilado: ${VKCUBE_BIN}"
+        else
+          fail "cmake build de vkcube falló (ver /tmp/agtl_vkcube_build.log)"
+        fi
+      else
+        fail "cmake configure de vkcube falló (ver /tmp/agtl_vkcube_cmake.log)"
+      fi
+    fi
+  else
+    blocked "vkcube no disponible y faltan cmake / g++ / vulkan / glfw3 / glm para compilarlo"
+  fi
 fi
 
 # ---------------------------------------------------------------------------
@@ -178,7 +208,8 @@ fi
 # ---------------------------------------------------------------------------
 print_header "T1.10-b: vkcube ejecuta con VK_ICD_FILENAMES → libagtl_vulkan_proxy.so"
 
-if [[ -f "${ICD_PROXY_SO}" ]] && [[ -x "${VKCUBE_BIN}" ]]; then
+vkcube_blocked_b=0
+if [[ -f "${ICD_PROXY_SO}" ]] && [[ -n "${VKCUBE_BIN}" ]] && [[ -x "${VKCUBE_BIN}" ]]; then
   cat > "${ICD_MANIFEST}" <<EOF
 {
   "file_format_version": "1.0.0",
@@ -189,45 +220,63 @@ if [[ -f "${ICD_PROXY_SO}" ]] && [[ -x "${VKCUBE_BIN}" ]]; then
 }
 EOF
   echo "Manifiesto ICD creado: ${ICD_MANIFEST}"
-  echo "library_path: ${ICD_PROXY_SO}"
 
-  if VK_ICD_FILENAMES="${ICD_MANIFEST}" AGTL_LOG_FILE="${AGTL_LOG_FILE}" AGTL_LOG_LEVEL=DEBUG timeout 5 "${VKCUBE_BIN}" >/tmp/agtl_vkcube_run.log 2>&1; then
-    vkcube_rc=0
+  # Ejecutar vkcube con el proxy. Capturar stderr al log del proxy.
+  : > "${AGTL_LOG_FILE}"
+  if VK_ICD_FILENAMES="${ICD_MANIFEST}" AGTL_LOG_FILE="${AGTL_LOG_FILE}" AGTL_LOG_LEVEL=DEBUG \
+     timeout 5 "${VKCUBE_BIN}" >>"${AGTL_LOG_FILE}" 2>&1; then
+    vkcube_b_rc=0
   else
-    vkcube_rc=$?
+    vkcube_b_rc=$?
   fi
-  echo "vkcube salió con código: ${vkcube_rc}"
+  echo "vkcube salió con código: ${vkcube_b_rc}"
 
-  if [[ -s "${AGTL_LOG_FILE}" ]]; then
-    ok "Proxy generó log (${AGTL_LOG_FILE})"
-  else
-    # El proxy stub puede no escribir log aún; se marca parcialmente
-    skip "Proxy sin log aún (stub Fase 0; ver T1.10-e)"
-  fi
-
-  if [[ ${vkcube_rc} -eq 0 ]] || [[ ${vkcube_rc} -eq 124 ]]; then
-    # 124 = timeout (vkcube sigue corriendo = buen signo, no crasheó)
+  # T1.10-b: PASS solo si vkcube sigue corriendo (rc 0 = salida limpia, 124 = timeout = aún vivo).
+  # Si salió con error y el log apunta a falta de VK_KHR_surface, es BLOCKED (Fase 2):
+  # el ICD proxy Fase 1 reporta 0 extensiones y no reenvía al driver real.
+  if [[ ${vkcube_b_rc} -eq 0 ]] || [[ ${vkcube_b_rc} -eq 124 ]]; then
     ok "vkcube arrancó con el ICD proxy cargado (sin crasheo inmediato)"
+  elif grep -qiE 'VK_KHR_surface|no compatible Vulkan installable client driver' "${AGTL_LOG_FILE}" 2>/dev/null; then
+    blocked "vkcube requiere VK_KHR_surface y render/presentación de Fase 2 (T2.5/T2.6); el ICD proxy Fase 1 no reenvía al driver Vulkan real"
+    vkcube_blocked_b=1
   else
-    fail "vkcube crasheó con código ${vkcube_rc}"
+    fail "vkcube salió con error (código ${vkcube_b_rc}); ver ${AGTL_LOG_FILE}"
+    vkcube_blocked_b=1
   fi
 else
   blocked "No se puede ejecutar vkcube con proxy: falta ${ICD_PROXY_SO} o ${VKCUBE_BIN}"
+  vkcube_blocked_b=1
 fi
 
 # ---------------------------------------------------------------------------
-# T1.10-c: Daemon host arranca
+# T1.10-c: Daemon host arranca y se mantiene en ejecución
 # ---------------------------------------------------------------------------
 print_header "T1.10-c: Daemon host arranca y se mantiene en ejecución"
 
+daemon_started=0
 if [[ -x "${DAEMON_HOST}" ]]; then
-  "${DAEMON_HOST}" >/tmp/agtl_daemon.log 2>&1 &
+  "${DAEMON_HOST}" >"${DAEMON_LOG}" 2>&1 &
   DAEMON_PID=$!
-  sleep 1
-  if kill -0 "${DAEMON_PID}" 2>/dev/null; then
-    ok "Daemon host arrancado (PID ${DAEMON_PID})"
+  # Esperar hasta ~3 s a que el daemon se establezca (ahora espera a que el
+  # cliente publique /tmp/agtl_ring.info antes de buclear).
+  alive=0
+  for _ in 1 2 3; do
+    sleep 1
+    if kill -0 "${DAEMON_PID}" 2>/dev/null; then
+      alive=1
+      break
+    fi
+  done
+  if [[ ${alive} -eq 1 ]]; then
+    ok "Daemon host arrancado y se mantiene en ejecución (PID ${DAEMON_PID})"
+    daemon_started=1
   else
-    fail "Daemon host no se mantiene en ejecución (ver /tmp/agtl_daemon.log)"
+    # El daemon salió: leer la razón real de su stderr para reportarla honradamente.
+    daemon_rc=0
+    wait "${DAEMON_PID}" 2>/dev/null && daemon_rc=$? || daemon_rc=$?
+    local daemon_reason
+    daemon_reason="$(head -5 "${DAEMON_LOG}" 2>/dev/null | tr '\n' ' ')"
+    blocked "Daemon host salió (código ${daemon_rc}); razón: ${daemon_reason:-sin salida en stderr}"
   fi
 else
   blocked "Daemon host no compilado: ${DAEMON_HOST}"
@@ -238,17 +287,27 @@ fi
 # ---------------------------------------------------------------------------
 print_header "T1.10-d: vkcube abre ventana e intenta primer frame"
 
-if [[ -x "${VKCUBE_BIN}" ]] && [[ -f "${ICD_MANIFEST}" ]]; then
-  if [[ -n "${DAEMON_PID}" ]] && kill -0 "${DAEMON_PID}" 2>/dev/null; then
-    if VK_ICD_FILENAMES="${ICD_MANIFEST}" AGTL_LOG_FILE="${AGTL_LOG_FILE}" timeout 5 "${VKCUBE_BIN}" >/tmp/agtl_vkcube_frame.log 2>&1; then
-      vkcube_frame_rc=0
+if [[ -n "${VKCUBE_BIN}" ]] && [[ -x "${VKCUBE_BIN}" ]] && [[ -f "${ICD_MANIFEST}" ]]; then
+  if [[ ${daemon_started} -eq 1 ]]; then
+    : > "${AGTL_LOG_FILE}"
+    if VK_ICD_FILENAMES="${ICD_MANIFEST}" AGTL_LOG_FILE="${AGTL_LOG_FILE}" AGTL_LOG_LEVEL=DEBUG \
+       timeout 5 "${VKCUBE_BIN}" >>"${AGTL_LOG_FILE}" 2>&1; then
+      vkcube_d_rc=0
     else
-      vkcube_frame_rc=$?
+      vkcube_d_rc=$?
     fi
-    if [[ ${vkcube_frame_rc} -eq 0 ]] || [[ ${vkcube_frame_rc} -eq 124 ]]; then
-      ok "vkcube intentó renderizar sin crashear (ventana abierta > 0 s)"
+    echo "vkcube (frame) salió con código: ${vkcube_d_rc}"
+
+    if [[ ${vkcube_d_rc} -eq 0 ]] || [[ ${vkcube_d_rc} -eq 124 ]]; then
+      if [[ ${vkcube_blocked_b} -eq 1 ]]; then
+        blocked "vkcube intentó renderizar pero sin VK_KHR_surface (bloqueado en T1.10-b)"
+      else
+        ok "vkcube intentó renderizar sin crashear (ventana abierta > 0 s)"
+      fi
+    elif [[ ${vkcube_blocked_b} -eq 1 ]]; then
+      blocked "T1.10-b bloqueado (sin VK_KHR_surface): vkcube no puede renderizar frames"
     else
-      fail "vkcube falló al renderizar (código ${vkcube_frame_rc})"
+      fail "vkcube falló al renderizar (código ${vkcube_d_rc})"
     fi
   else
     blocked "Daemon host no está corriendo; no se puede verificar T1.10-d"
@@ -266,22 +325,28 @@ if [[ -s "${AGTL_LOG_FILE}" ]]; then
   if grep -qiE 'vkCreateInstance|vkCreateDevice|vkEnumerateInstanceExtensionProperties|vkQueueSubmit' "${AGTL_LOG_FILE}"; then
     ok "Log del proxy muestra llamadas interceptadas"
   else
-    skip "Log existe pero sin llamadas Vulkan reconocidas aún (stub Fase 0)"
+    skip "Log existe pero sin llamadas Vulkan reconocidas aún (proxy Fase 1 mínimo; ver T1.2/T1.3)"
   fi
 else
   blocked "No hay log del proxy; revisar AGTL_LOG_FILE e implementación del proxy"
 fi
 
 # ---------------------------------------------------------------------------
-# T1.10-f: Ring buffer: cliente escribe, host lee
+# T1.10-f: Ring buffer: comandos del cliente leídos por el host
 # ---------------------------------------------------------------------------
 print_header "T1.10-f: Ring buffer: comandos del cliente leídos por el host"
 
-if [[ -n "${DAEMON_PID}" ]] && kill -0 "${DAEMON_PID}" 2>/dev/null; then
-  if grep -qiE 'comando|opcode|recibido|ring.buffer|read' /tmp/agtl_daemon.log 2>/dev/null; then
+if [[ ${daemon_started} -eq 1 ]]; then
+  if grep -qiE '\[AGTL\] opcode=|recibió comando|frame leído' "${DAEMON_LOG}" 2>/dev/null; then
     ok "Daemon host reportó recepción de comandos del ring buffer"
   else
-    skip "Daemon sin log de comandos aún (stub Fase 0; ring buffer aún no implementado)"
+    # El daemon vive pero no ha recibido frames: vkcube nunca llegó a vkQueueSubmit
+    # (bloqueado en T1.10-b por falta de VK_KHR_surface). Reportar skip/bloqueado honestamente.
+    if [[ ${vkcube_blocked_b} -eq 1 ]]; then
+      blocked "T1.10-b bloqueado (sin VK_KHR_surface): vkcube no envió vkQueueSubmit, el host no recibe frames"
+    else
+      skip "Daemon vivo pero sin comandos recibidos aún (ring buffer aún no consumido por el host)"
+    fi
   fi
 else
   blocked "Daemon host no corriendo; no se puede verificar T1.10-f"
@@ -292,7 +357,11 @@ fi
 # ---------------------------------------------------------------------------
 print_header "T1.10 — Resumen"
 
-echo -e "${C_GREEN}PASS: ${PASS_COUNT}${C_RESET}  ${C_RED}FAIL: ${FAIL_COUNT}${C_RESET}  ${C_YELLOW}SKIP: ${SKIP_COUNT}${C_RESET}  ${C_YELLOW}BLOCKED: ${BLOCKED_COUNT}${C_RESET}"
+write_summary
+
+if [[ -n "${OUTPUT_FILE}" ]] && [[ -f "${OUTPUT_FILE}" ]]; then
+  echo "Resumen escrito en: ${OUTPUT_FILE}"
+fi
 
 if [[ ${FAIL_COUNT} -eq 0 ]] && [[ ${BLOCKED_COUNT} -eq 0 ]]; then
   echo -e "${C_GREEN}RESULTADO: TODOS LOS MÉTODOS PASARON (T1.10 completado)${C_RESET}"

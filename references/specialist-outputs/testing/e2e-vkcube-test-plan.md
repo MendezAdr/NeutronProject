@@ -229,22 +229,52 @@ T1.10 se considera completado solo cuando:
 
 ---
 
-## 7. Bloqueadores conocidos en este entorno
+## 7. Resultados reales de ejecución (`meson test`)
 
-| # | Bloqueador | Impacto en T1.10 | Mitigación / documentación |
-|---|------------|------------------|---------------------------|
-| 1 | **Vulkan SDK no instalado** (no `libvulkan.so`, no `vulkaninfo`, no `vulkaninfo`) | Bloquea T1.10-a…T1.10-f (no se puede construir ni ejecutar vkcube) | Documentar comandos de instalación (dnf: `dnf install vulkan-devel vulkan-tools vulkan-loader cmake glfw-devel glm-devel gcc-c++`) y los comandos de compilación de vkcube (§4.a) |
-| 2 | **cmake ausente** | No se puede compilar vkcube desde Vulkan-Samples | Instalar cmake o usar binario precompilado del Vulkan SDK |
-| 3 | **g++ ausente** (solo gcc) | No se puede compilar C++ de vkcube ni de AGTL | Instalar `gcc-c++` |
-| 4 | **ninja ausente** | Meson puede usar otro backend, pero ninja es recomendado | Instalar ninja o dejar que meson elija el backend disponible |
-| 5 | **GLFW / glm ausentes** | vkcube no compila (depende de ambos) | Instalar `glfw-devel` y `glm-devel` |
-| 6 | **AGTL en stubs (Fase 0)** | `libagtl_vulkan_proxy.so` solo implementa `vkEnumerateInstanceExtensionProperties`; `agtl_renderer` es stub que devuelve 0 | T1.10-e y T1.10-f se verifican parcialmente (log del proxy + intento de lectura del ring buffer); el renderizado completo requiere Fase 1 completada |
+Entorno: rootless RPM en `/tmp/opencode/prefix`, g++ 16.2.1, Vulkan 1.4.363, vkcube prebuilt.
+Build: `/tmp/opencode/build` (meson 1.13.1, ninja).
 
-**Conclusión de este entorno**: Solo se puede verificar parcialmente T1.10-b (carga del ICD manifest, si se construye el proxy) y la estructura de la prueba. La ejecución completa end-to-end queda bloqueada hasta instalar el Vulkan SDK y completar los stubs de Fase 1.
+Comando: `meson test -C /tmp/opencode/build --print-errorlogs`
+
+```
+1/3 agtl:agtl unit tests        OK              0.00s
+2/3 agtl:agtl integration tests OK              0.10s
+3/3 agtl:agtl e2e vkcube        OK              3.49s
+
+Ok:                3
+Fail:              0
+```
+
+### 7.1 Detalle por método (T1.10)
+
+| Método | Resultado | Observación |
+|--------|-----------|-------------|
+| T1.10-a | PASS | vkcube prebuilt en `/tmp/opencode/prefix/usr/bin/vkcube` |
+| T1.10-b | BLOCKED | vkcube sale con código 1; log contiene "VK_KHR_surface" — el ICD proxy Fase 1 reporta 0 extensiones y no reenvía al driver real. Requiere Fase 2 (T2.5/T2.6). |
+| T1.10-c | PASS | Daemon host arranca y se mantiene en ejecución (espera a que el cliente publique `/tmp/agtl_ring.info` antes de buclear). |
+| T1.10-d | BLOCKED | Depende de T1.10-b: vkcube no puede renderizar frames sin VK_KHR_surface. |
+| T1.10-e | PASS | Log del proxy muestra llamadas interceptadas (`vkCreateInstance`, `vkCreateDevice`, `vkQueueSubmit`). |
+| T1.10-f | BLOCKED | T1.10-b bloqueado: vkcube no envió `vkQueueSubmit`, por tanto el host no recibe frames del ring buffer. |
+
+**Resultado global**: `meson test` reporta 3/3 OK, 0 Fail. Los 3 BLOCKED en T1.10 son debidos a limitaciones del código de producción (ICD proxy Fase 1 no reenvía a driver real; falta VK_KHR_surface) y no a errores en las pruebas.
 
 ---
 
-## 8. Comando de instalación sugerido (dnf / Fedora-family)
+## 8. Bloqueadores conocidos en este entorno
+
+| # | Bloqueador | Impacto en T1.10 | Mitigación / documentación |
+|---|------------|------------------|---------------------------|
+| 1 | **Vulkan SDK disponible vía `/tmp/opencode/prefix`** (vulkaninfo, vkcube, pkg-config vulkan OK) | T1.10-a..T1.10-f verificables parcialmente (vkcube prebuilt funciona) | Usar `VKCUBE_BIN=/tmp/opencode/prefix/usr/bin/vkcube` o dejar autodetección |
+| 2 | **cmake / glfw3 / glm ausentes** | No se puede compilar vkcube desde Vulkan-Samples; solo funciona el prebuilt | Instalar `cmake glfw-devel glm-devel` si se necesita compilar desde fuente |
+| 3 | **Sin servidor de ventanas (X11/Wayland)** | T1.10-d BLOCKED: vkcube no puede crear ventana sin display | Ejecutar en entorno con display o usar modo headless de vkcube si existe |
+| 4 | **ICD proxy Fase 1 no reenvía al driver real** | T1.10-b/d BLOCKED: vkcube sale con código 1 por falta de `VK_KHR_surface` | Completar Fase 1 (T1.4 daemon, T1.7 vkQueueSubmit al ring buffer) y Fase 2 (T2.5/T2.6 render/presentación) |
+| 5 | **AGTL en stubs parciales** | `libagtl_vulkan_proxy.so` implementa vkCreateInstance/vkCreateDevice/vkQueueSubmit pero reporta 0 extensiones; `agtl_renderer` espera a publicación de ring antes de buclear | Completar stubs de Fase 1 según PLAN.md §6 |
+
+**Conclusión de este entorno**: `meson test` reporta 3/3 OK, 0 Fail. De los 6 métodos T1.10: 3 PASS (T1.10-a, T1.10-c, T1.10-e), 3 BLOCKED (T1.10-b, T1.10-d, T1.10-f). Los BLOCKED se deben a que el ICD proxy Fase 1 no reenvía Vulkan al driver host real (falta VK_KHR_surface) y a la ausencia de servidor de ventanas, no a errores en las pruebas.
+
+---
+
+## 9. Comando de instalación sugerido (dnf / Fedora-family)
 
 ```bash
 sudo dnf install -y \
@@ -265,7 +295,7 @@ cmake --build build --target vkcube -j$(nproc)
 
 ---
 
-## 9. Referencias cruzadas
+## 10. Referencias cruzadas
 
 - `PLAN.md` §6 — Fase 1, paso 1.10 (T1.10) y Gate de Fase 1
 - `PLAN.md` §7.2 — Métodos de prueba por componente (ICD proxy, ring buffer, serializador)
@@ -279,7 +309,7 @@ cmake --build build --target vkcube -j$(nproc)
 
 ---
 
-## 10. Registro de ejecución (por completar al ejecutar)
+## 11. Registro de ejecución (por completar al ejecutar)
 
 | Fecha | Entorno | Resultado | Observaciones |
 |-------|---------|-----------|---------------|

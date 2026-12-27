@@ -3,7 +3,7 @@
 **Proyecto**: NeutronProject  
 **Versión**: 2.0 (Plan Maestro Consolidado — Arquitectura Fusión)  
 **Fecha**: 2026-12-26  
-**Estado**: Fase 1 implementada (pendiente validación con toolchain C++/Vulkan en máquina del usuario); ver §6.0  
+**Estado**: Fase 1 validada salvo render/presentación (Fase 2); ver §6.0  
 **Autor**: Director de Proyecto (Orchestrator)  
 **Ubicación**: `/home/adrian/Projects/NeutronProject/PLAN.md`  
 **Enlazado con**: `@AGENTS.md` y `@TEORIA.md`  
@@ -293,39 +293,41 @@ Cada paso está diseñado para completarse en **medio día a un día máximo**, 
 
 ### 6.0 Seguimiento de Ejecución (actualizado 2026-12-27)
 
-**Regla**: un paso se marca **CUMPLIDO** solo cuando su método de prueba se ejecutó y aprobó según `TEST.md`. `IMPLEMENTADO · pendiente validación` significa que el código/documento existe y pasó revisión estática, pero el entorno actual carece de toolchain C++ y Vulkan (`g++`, `vulkan-devel`, `glslang`) para ejecutar la prueba real.
+**Regla**: un paso se marca **CUMPLIDO** solo cuando su método de prueba se ejecutó y aprobó según `TEST.md`. `IMPLEMENTADO · pendiente validación` significa que el código/documento existe pero aún hay métodos `BLOCKED` por dependencias de plataforma o fases posteriores.
+
+Toolchain de validación usado en Fedora 45 (rootless, sin sudo): `g++ 16.2.1`, `Vulkan 1.4.363`, `glslang 16.6.0`, `ninja 1.13.2`, `vkcube` (vulkan-tools), extraídos a `/tmp/opencode/prefix`.
 
 | Paso | Estado | Evidencia / bloqueo |
 |------|--------|---------------------|
 | T0.1 | **CUMPLIDO** | Estructura verificada con `ls`, commits `8f73429`/`c4252e1` |
-| T0.2 | IMPLEMENTADO · pendiente validación | `meson.build` + 10 subdirs; build verificado por crossplatform con toolchain local temporal; requiere `meson compile` en máquina del usuario |
-| T0.3 | IMPLEMENTADO · pendiente validación | `shared/test_vulkan_headers.cpp`, `client/icd_proxy/test_glslang.cpp`; sin `g++`/Vulkan headers en este entorno |
-| T0.4 | IMPLEMENTADO · pendiente validación | `.opencode/setup.sh` rama pacman verificada estáticamente; no ejecutable sin `pacman` aquí |
-| T0.5 | IMPLEMENTADO · pendiente validación | `tests/vkcube/vkcube-requirements.md`; vkcube no compilable aquí |
+| T0.2 | **CUMPLIDO** | `meson setup` + `meson compile`: **25/25 targets**, 0 errores |
+| T0.3 | **CUMPLIDO** | `test_vulkan_headers.cpp` → `OK` (26 extensiones); `test_glslang.cpp` → `OK` |
+| T0.4 | IMPLEMENTADO · pendiente validación | `.opencode/setup.sh` rama pacman verificada estáticamente; no ejecutable en Fedora (sin `pacman`) |
+| T0.5 | IMPLEMENTADO · pendiente validación | `tests/vkcube/vkcube-requirements.md` entregado; render real bloqueado hasta Fase 2 |
 | T0.6 | **CUMPLIDO** | `.gitignore` verificado con `git status` |
 | T0.7 | **CUMPLIDO** | `shared/protocol/v1.0.md` aprobado por orchestrator |
-| T1.1 | IMPLEMENTADO · pendiente validación | `client/icd_proxy/icd_proxy.cpp` exporta `vkGetInstanceProcAddr` + `vkEnumerateInstanceExtensionProperties` |
-| T1.2 | IMPLEMENTADO · pendiente validación | `wrapper_CreateInstance` + tabla de handles + log `[AGTL-ICD]` |
-| T1.3 | IMPLEMENTADO · pendiente validación | `wrapper_CreateDevice` + tabla de handles + log `[AGTL-ICD]` |
-| T1.4 | IMPLEMENTADO · pendiente validación | `host/renderer/renderer.cpp` con bucle futex y SIGTERM limpio |
-| T1.5 | IMPLEMENTADO · pendiente validación | `client/ring_buffer/ring_buffer.cpp` (`memfd_create` + `mmap`), validación de trama completa sin doble cabecera |
-| T1.6 | IMPLEMENTADO · pendiente validación | `agtl_ring_read` + `agtl_ring_connect` vía `/proc/<pid>/fd/<fd>`; arnés C11 kernel-level pasó 200 tramas entre procesos |
-| T1.7 | IMPLEMENTADO · pendiente validación | `wrapper_QueueSubmit` → `0x03` → `agtl_ring_write` → `agtl_ring_signal_consumer`; `vkCreateInstance` inicializa/publica el ring |
-| T1.8 | IMPLEMENTADO · pendiente validación | `shared/protocol/protocol.h/.cpp` (`serialize_submit_info`, `deserialize_command`, alineación 4 B) |
-| T1.9 | IMPLEMENTADO · pendiente validación | `host/sync/sync.cpp` futex `WAIT/WAKE_PRIVATE` con timeout acotado; sin busy-wait ni deadlock en SIGTERM |
-| T1.10 | IMPLEMENTADO · pendiente validación | `tests/integration/test_e2e_vkcube.sh` + target Meson + plan; ejecución `BLOCKED` sin Vulkan SDK |
+| T1.1 | **CUMPLIDO** | `meson test` integration: `dlopen` de `libagtl_vulkan_proxy.so` + `vkGetInstanceProcAddr` resuelto |
+| T1.2 | **CUMPLIDO** | Integration: `vkCreateInstance` → `VK_SUCCESS` + handle válido + log `[AGTL-ICD]` |
+| T1.3 | **CUMPLIDO** | Integration: `vkCreateDevice` → `VK_SUCCESS` + handle válido + log `[AGTL-ICD]` |
+| T1.4 | **CUMPLIDO** | E2E T1.10-c `PASS`: daemon arranca, espera publicación del ring, sale limpio en SIGTERM |
+| T1.5 | **CUMPLIDO** | Integration: 100 tramas productor→consumidor, orden y wrap-around preservados |
+| T1.6 | **CUMPLIDO** | Integration: consumidor en proceso hijo vía `agtl_ring_connect` (`/proc/<pid>/fd/<fd>`) lee exactamente lo escrito |
+| T1.7 | **CUMPLIDO** | Integration: `vkQueueSubmit` → trama `0x03` validada por `deserialize_command` en el consumidor |
+| T1.8 | **CUMPLIDO** | Unit `PASS`: header LE, round-trip `serialize_submit_info`, alineación 4 B, buffers truncados |
+| T1.9 | **CUMPLIDO** | Integration: 100 iteraciones alternadas con futex `WAIT/WAKE_PRIVATE`, sin deadlock |
+| T1.10 | IMPLEMENTADO · pendiente validación | E2E: `T1.10-a/c/e PASS`; `T1.10-b/d/f BLOCKED` — el proxy Fase 1 aún no expone `VK_KHR_surface` ni reenvía Vulkan al host (Fase 2, T2.5/T2.6) |
 
-**Gate de validación Fase 1 (en máquina Arch/CachyOS)**:
+**Resultado verificado (Fedora 45)**: `meson compile` 25/25 ✅ · `meson test` **3/3 OK, 0 Fail** ✅ (unit, integration, e2e).
+
+**Gate Fase 1**: pendiente de `T1.10-b/d/f` (Fase 2: `VK_KHR_surface`, reenvío a driver host y presentación). **NO se marca `APROBADO PARA DESPLIEGUE`** hasta que todos los métodos de `TEST.md` estén `PASS`.
+
+**Validación reproducible (con deps instaladas)**:
 
 ```bash
 cd NeutronProject
-bash .opencode/setup.sh
 meson setup build --wipe && meson compile -C build
-meson test -C build
-tests/integration/test_e2e_vkcube.sh
+meson test -C build --print-errorlogs -v
 ```
-
-Solo tras `PASS` en todos los métodos de `TEST.md` para T1.1–T1.10 se marca **APROBADO PARA DESPLIEGUE** en este plan.
 
 ### Fase 0 — Preparación y Entorno (5 días)
 
