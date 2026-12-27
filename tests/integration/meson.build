@@ -12,3 +12,6 @@ agtl_test_integration = executable('agtl_test_integration', test_integration_sou
 )
 
 test('agtl integration tests', agtl_test_integration)
+
+# Prueba end-to-end T1.10: vkcube → ICD proxy → ring buffer → daemon host
+test('agtl e2e vkcube', 'test_e2e_vkcube.sh', workflow: 'standalone')

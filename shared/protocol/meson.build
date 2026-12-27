@@ -6,6 +6,7 @@ protocol_sources = [
 ]
 
 shared_library('agtl_protocol', protocol_sources,
+    dependencies: [vulkan_dep],
     include_directories: [inc_shared, inc_shared_types],
     install: true,
 )

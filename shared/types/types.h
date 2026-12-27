@@ -6,7 +6,6 @@
 namespace agtl {
 
 using Handle = uint64_t;
-using Opcode = uint32_t;
 
 } // namespace agtl
 
